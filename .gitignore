@@ -1,0 +1,18 @@
+# Rust / Cargo build artifacts
+/target/
+target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# InstallDiff generated outputs
+*.reg
+!tests/fixtures/**/*.reg
+installdiff-runs/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
