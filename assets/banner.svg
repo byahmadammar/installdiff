@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-labelledby="installdiff-banner-title installdiff-banner-desc">
+  <title id="installdiff-banner-title">InstallDiff — Windows Installer Snapshot Diff &amp; Undo .reg Exporter</title>
+  <desc id="installdiff-banner-desc">Dark-mode systems security banner for InstallDiff, a read-only Rust CLI tool for Windows that snapshots 8 system domains before and after an installer, renders clean diff reports, and exports lossless Registry v5.00 undo .reg files.</desc>
+  <defs>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="55%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+    <linearGradient id="plate-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#161b22" />
+      <stop offset="100%" stop-color="#0f1623" />
+    </linearGradient>
+    <linearGradient id="bottom-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="50%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+    <radialGradient id="hero-glow" cx="16%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0d1117" stop-opacity="0" />
+    </radialGradient>
+    <pattern id="tech-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#161e2b" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <!-- GitHub Dark Canvas (#0d1117) -->
+  <rect x="0" y="0" width="1280" height="360" fill="#0d1117" />
+  <rect x="0" y="0" width="1280" height="360" fill="url(#tech-grid)" />
+  <rect x="0" y="0" width="1280" height="360" fill="url(#hero-glow)" />
+
+  <!-- Outer chamfered technical frame -->
+  <path
+    d="M 28 14 H 1252 L 1266 28 V 330 L 1252 344 H 28 L 14 330 V 28 Z"
+    fill="none"
+    stroke="#22324b"
+    stroke-width="1.5"
+  />
+  <path d="M 30 14 H 112" stroke="#38bdf8" stroke-width="3" />
+  <path d="M 1168 344 H 1250" stroke="#34d399" stroke-width="3" />
+
+  <!-- Left geometric logo mark (scaled InstallDiff emblem) -->
+  <g transform="translate(64, 72) scale(0.84375)">
+    <path
+      d="M 74 30 H 182 L 226 74 V 182 L 182 226 H 74 L 30 182 V 74 Z"
+      fill="url(#plate-grad)"
+      stroke="url(#accent-grad)"
+      stroke-width="6"
+      stroke-linejoin="miter"
+    />
+    <path
+      d="M 80 44 H 176 L 212 80 V 176 L 176 212 H 80 L 44 176 V 80 Z"
+      fill="none"
+      stroke="#22324b"
+      stroke-width="2"
+      stroke-linejoin="miter"
+    />
+    <rect x="78" y="42" width="28" height="4.5" fill="#38bdf8" />
+    <path
+      d="M 114 78 H 76 L 62 92 V 164 L 76 178 H 114 V 164 H 82 L 76 158 V 98 L 82 92 H 114 Z"
+      fill="#f0f6fc"
+    />
+    <rect x="83" y="122" width="34" height="12" fill="#fb7185" />
+    <path d="M 124 64 L 128 58 L 132 64 V 192 L 128 198 L 124 192 Z" fill="url(#accent-grad)" />
+    <path
+      d="M 142 78 H 180 L 194 92 V 164 L 180 178 H 142 V 164 H 174 L 180 158 V 98 L 174 92 H 142 Z"
+      fill="#38bdf8"
+    />
+    <path
+      d="M 150 111 H 162 V 122 H 173 V 134 H 162 V 145 H 150 V 134 H 139 V 122 H 150 Z"
+      fill="#34d399"
+    />
+  </g>
+
+  <!-- Vertical separator -->
+  <line x1="306" y1="84" x2="306" y2="276" stroke="#30363d" stroke-width="1.5" />
+
+  <!-- Eyebrow metadata -->
+  <g transform="translate(342, 96)">
+    <rect x="0" y="-9" width="8" height="8" fill="#34d399" />
+    <text
+      x="18"
+      y="0"
+      fill="#9fb1c6"
+      font-family="'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+      font-size="13.5"
+      font-weight="600"
+      letter-spacing="2"
+    >WINDOWS RUST CLI · 8 AUDIT SCOPES · UNDO .REG</text>
+  </g>
+
+  <!-- Primary wordmark -->
+  <text
+    x="340"
+    y="170"
+    fill="#f0f6fc"
+    font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter', Helvetica, Arial, sans-serif"
+    font-size="70"
+    font-weight="800"
+    letter-spacing="-1.6"
+  >Install<tspan fill="url(#accent-grad)">Diff</tspan></text>
+
+  <!-- Concise high-contrast tagline -->
+  <text
+    x="342"
+    y="214"
+    fill="#c9d1d9"
+    font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter', Helvetica, Arial, sans-serif"
+    font-size="20"
+    font-weight="400"
+    letter-spacing="-0.15"
+  >Audit Windows installers with clean diffs &amp; undo .reg.</text>
+
+  <!-- Capability pills (WCAG AAA contrast on #161b22) -->
+  <g transform="translate(342, 244)" font-family="'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="600">
+    <rect x="0" y="0" width="104" height="30" rx="6" fill="#161b22" stroke="#22d3ee" stroke-opacity="0.6" stroke-width="1.2" />
+    <text x="52" y="19.5" text-anchor="middle" fill="#67e8f9">SNAPSHOT</text>
+
+    <rect x="116" y="0" width="124" height="30" rx="6" fill="#161b22" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.2" />
+    <text x="178" y="19.5" text-anchor="middle" fill="#7dd3fc">DIFF REPORT</text>
+
+    <rect x="252" y="0" width="112" height="30" rx="6" fill="#161b22" stroke="#34d399" stroke-opacity="0.6" stroke-width="1.2" />
+    <text x="308" y="19.5" text-anchor="middle" fill="#6ee7b7">UNDO .REG</text>
+
+    <rect x="376" y="0" width="112" height="30" rx="6" fill="#161b22" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="1.2" />
+    <text x="432" y="19.5" text-anchor="middle" fill="#fcd34d">READ-ONLY</text>
+  </g>
+
+  <!-- Bottom author handle -->
+  <text
+    x="342"
+    y="310"
+    fill="#9fb1c6"
+    font-family="'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    font-size="12.5"
+    font-weight="500"
+  >@byahmadammar · installdiff watch -- .\Setup.exe /S</text>
+
+  <!-- Right-side minimalist terminal diff & undo.reg preview card -->
+  <g transform="translate(932, 66)">
+    <rect x="0" y="0" width="298" height="228" rx="10" fill="#111720" stroke="#30363d" stroke-width="1.5" />
+    <!-- Terminal title bar -->
+    <path d="M 10 0 H 288 A 10 10 0 0 1 298 10 V 32 H 0 V 10 A 10 10 0 0 1 10 0 Z" fill="#161b22" />
+    <line x1="0" y1="32" x2="298" y2="32" stroke="#30363d" stroke-width="1" />
+    <rect x="14" y="12" width="8" height="8" fill="#fb7185" />
+    <rect x="28" y="12" width="8" height="8" fill="#fbbf24" />
+    <rect x="42" y="12" width="8" height="8" fill="#34d399" />
+    <text
+      x="62"
+      y="20"
+      fill="#9fb1c6"
+      font-family="'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+      font-size="11.5"
+      font-weight="600"
+    >watch -- setup.exe</text>
+
+    <!-- Structured column-aligned diff lines -->
+    <g transform="translate(16, 56)" font-family="'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">
+      <text x="0" y="0" fill="#6ee7b7" font-weight="700">[+]</text>
+      <text x="28" y="0" fill="#9fb1c6">Program</text>
+      <text x="98" y="0" fill="#f0f6fc">Acme Suite 3.4</text>
+
+      <text x="0" y="22" fill="#6ee7b7" font-weight="700">[+]</text>
+      <text x="28" y="22" fill="#9fb1c6">Service</text>
+      <text x="98" y="22" fill="#f0f6fc">AcmeTelemetry</text>
+
+      <text x="0" y="44" fill="#6ee7b7" font-weight="700">[+]</text>
+      <text x="28" y="44" fill="#9fb1c6">Task</text>
+      <text x="98" y="44" fill="#f0f6fc">\Acme\Updater</text>
+
+      <text x="0" y="66" fill="#fcd34d" font-weight="700">[~]</text>
+      <text x="28" y="66" fill="#9fb1c6">Registry</text>
+      <text x="98" y="66" fill="#f0f6fc">HKCU\...\Run</text>
+
+      <text x="0" y="88" fill="#6ee7b7" font-weight="700">[+]</text>
+      <text x="28" y="88" fill="#9fb1c6">PATH</text>
+      <text x="98" y="88" fill="#f0f6fc">C:\Acme\bin</text>
+
+      <text x="0" y="110" fill="#fda4af" font-weight="700">[-]</text>
+      <text x="28" y="110" fill="#9fb1c6">RegKey</text>
+      <text x="98" y="110" fill="#f0f6fc">HKLM\OldApp</text>
+
+      <line x1="0" y1="126" x2="266" y2="126" stroke="#22324b" stroke-width="1" />
+
+      <text x="0" y="146" fill="#7dd3fc" font-weight="700">undo.reg</text>
+      <text x="266" y="146" text-anchor="end" fill="#6ee7b7" font-weight="600">UTF-16LE v5.00</text>
+      <rect x="0" y="155" width="266" height="5" rx="2.5" fill="#1e293b" />
+      <rect x="0" y="155" width="224" height="5" rx="2.5" fill="url(#accent-grad)" />
+    </g>
+  </g>
+
+  <!-- Subtle bottom gradient accent bar -->
+  <rect x="0" y="355" width="1280" height="5" fill="url(#bottom-bar)" />
+</svg>

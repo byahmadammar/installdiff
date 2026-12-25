@@ -1,8 +1,25 @@
-# InstallDiff
+<a id="installdiff"></a>
 
-**English** | **[العربية](#installdiff-العربية)**
+<p align="center">
+  <img src="assets/banner.svg" alt="InstallDiff — Audit Windows installers with clean diffs and undo .reg" width="100%" />
+</p>
 
-> A fast, read-only Rust CLI tool for Windows that snapshots system state before and after running an installer (`watch -- <installer>`), produces clean diff reports (Terminal, Markdown, JSON), and exports a lossless Windows Registry Editor v5.00 undo `.reg` script.
+<p align="center">
+  <strong>Snapshot Windows system state before and after any installer — generate clean diff reports and lossless undo <code>.reg</code> rollback scripts.</strong><br/>
+  <strong>التقط حالة نظام Windows قبل وبعد أي ملف تثبيت — واحصل على تقرير فروقات واضح وملف تراجع <code>.reg</code> جاهز للاستعادة.</strong>
+</p>
+
+<p align="center">
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.85%2B-DEA584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="License: MIT" /></a>
+  <a href="https://github.com/byahmadammar/installdiff/actions"><img src="https://img.shields.io/github/actions/workflow/status/byahmadammar/installdiff/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
+  <a href="#installation--building"><img src="https://img.shields.io/badge/Windows-x64_Native-0EA5E9?style=for-the-badge" alt="Windows x64 Native" /></a>
+  <a href="#development--verification"><img src="https://img.shields.io/badge/Clippy-0_warnings-10B981?style=for-the-badge" alt="Clippy 0 warnings" /></a>
+</p>
+
+<p align="center">
+  <strong>Language / اللغة:</strong> <a href="#why-installdiff">English</a> · <a href="#installdiff-العربية">العربية</a>
+</p>
 
 ---
 
