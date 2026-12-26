@@ -190,6 +190,14 @@ fn watch_executes_installer_captures_all_domains_and_writes_bundle() {
     fs::write(&hosts_file, "127.0.0.1 localhost\n").unwrap();
 
     let new_dir = prog_files.join("DemoApp");
+    #[cfg(windows)]
+    let script = format!(
+        "mkdir \"{}\" && (echo 127.0.0.1 demo.local)>>\"{}\" && type nul > \"{}\"",
+        new_dir.display(),
+        hosts_file.display(),
+        marker.display()
+    );
+    #[cfg(not(windows))]
     let script = format!(
         "mkdir -p '{}' && printf '127.0.0.1 demo.local\\n' >> '{}' && touch '{}'",
         new_dir.display(),
@@ -273,6 +281,9 @@ fn watch_still_captures_partial_changes_when_installer_exits_nonzero() {
     fs::write(&hosts_file, "127.0.0.1 localhost\n").unwrap();
 
     // Installer creates marker (partial side-effects) then exits with non-zero code 7
+    #[cfg(windows)]
+    let script = format!("type nul > \"{}\" && exit 7", marker.display());
+    #[cfg(not(windows))]
     let script = format!("touch '{}' && exit 7", marker.display());
 
     let mut collection = CollectionConfig {
