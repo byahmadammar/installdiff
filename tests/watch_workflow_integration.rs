@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use installdiff::collectors::SystemCollector;
 use installdiff::config::{CollectionConfig, FolderWatchTarget};
@@ -167,13 +167,20 @@ impl SystemCollector for SimulatedInstallerCollector {
     }
 }
 
-fn shell_command(script: &str) -> Vec<String> {
+fn shell_command(tmp_dir: &Path, script: &str) -> Vec<String> {
     #[cfg(windows)]
     {
-        vec!["cmd.exe".to_string(), "/C".to_string(), script.to_string()]
+        let batch = tmp_dir.join("simulated_installer.cmd");
+        fs::write(&batch, format!("@echo off\r\n{script}\r\n")).unwrap();
+        vec![
+            "cmd.exe".to_string(),
+            "/C".to_string(),
+            batch.to_string_lossy().into_owned(),
+        ]
     }
     #[cfg(not(windows))]
     {
+        let _ = tmp_dir;
         vec!["sh".to_string(), "-c".to_string(), script.to_string()]
     }
 }
@@ -192,7 +199,7 @@ fn watch_executes_installer_captures_all_domains_and_writes_bundle() {
     let new_dir = prog_files.join("DemoApp");
     #[cfg(windows)]
     let script = format!(
-        "mkdir \"{}\" && (echo 127.0.0.1 demo.local)>>\"{}\" && type nul > \"{}\"",
+        "mkdir \"{}\" || exit /b 1\r\n(echo 127.0.0.1 demo.local)>>\"{}\" || exit /b 1\r\ntype nul > \"{}\" || exit /b 1",
         new_dir.display(),
         hosts_file.display(),
         marker.display()
@@ -219,7 +226,7 @@ fn watch_executes_installer_captures_all_domains_and_writes_bundle() {
     };
 
     let options = WatchOptions {
-        command: shell_command(&script),
+        command: shell_command(tmp.path(), &script),
         collection,
         diff_options: DiffOptions::default(),
         reg_options: RegExportOptions {
@@ -282,7 +289,7 @@ fn watch_still_captures_partial_changes_when_installer_exits_nonzero() {
 
     // Installer creates marker (partial side-effects) then exits with non-zero code 7
     #[cfg(windows)]
-    let script = format!("type nul > \"{}\" && exit 7", marker.display());
+    let script = format!("type nul > \"{}\"\r\nexit /b 7", marker.display());
     #[cfg(not(windows))]
     let script = format!("touch '{}' && exit 7", marker.display());
 
@@ -300,7 +307,7 @@ fn watch_still_captures_partial_changes_when_installer_exits_nonzero() {
     };
 
     let options = WatchOptions {
-        command: shell_command(&script),
+        command: shell_command(tmp.path(), &script),
         collection,
         diff_options: DiffOptions::default(),
         reg_options: RegExportOptions::default(),
