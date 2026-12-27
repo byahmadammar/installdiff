@@ -47,17 +47,10 @@ fn open_sibling_temp(path: &Path) -> Result<(std::path::PathBuf, fs::File)> {
     }
 }
 
+#[cfg(unix)]
 fn restrict_owner_only(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
 
 fn replace_file_atomically(tmp_path: &Path, dest: &Path) -> std::io::Result<()> {
@@ -80,6 +73,7 @@ fn finish_atomic_write(tmp_path: &Path, dest: &Path) -> Result<()> {
             source,
         });
     }
+    #[cfg(unix)]
     restrict_owner_only(dest).map_err(|source| InstallDiffError::Io {
         path: dest.to_path_buf(),
         source,
