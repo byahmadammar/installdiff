@@ -561,3 +561,357 @@ fn report_renderers_produce_clean_text_markdown_and_roundtrip_json() {
     assert!(empty_undo.content.contains("No registry changes detected"));
     let _ = BTreeMap::<String, String>::new();
 }
+
+#[test]
+fn undo_reg_guards_against_scope_mismatch_unreadable_keys_multiline_cmd_and_embedded_nul() {
+    use installdiff::config::Scope;
+    use installdiff::model::CollectionWarning;
+    use std::collections::BTreeSet;
+
+    // 1. Scope mismatch: before omitted Registry, after captured Registry.
+    let before_no_reg = Snapshot::empty(BTreeSet::from([Scope::Programs]), Some("before".into()));
+    let mut after_with_reg = Snapshot::empty(
+        BTreeSet::from([Scope::Programs, Scope::Registry]),
+        Some("after".into()),
+    );
+    after_with_reg.registry.keys.insert(
+        r"HKEY_LOCAL_MACHINE\SOFTWARE".to_string(),
+        RegistryKeySnapshot {
+            path: r"HKEY_LOCAL_MACHINE\SOFTWARE".to_string(),
+            values: BTreeMap::new(),
+        },
+    );
+    let scope_diff = compute_diff(&before_no_reg, &after_with_reg, DiffOptions::default());
+    let scope_undo = generate_undo_reg(&scope_diff, RegExportOptions::default());
+    assert_eq!(scope_undo.keys_to_delete, 0);
+    assert!(
+        !scope_undo
+            .content
+            .contains("[-HKEY_LOCAL_MACHINE\\SOFTWARE]")
+    );
+    assert!(scope_undo.content.contains("SAFETY GUARD"));
+
+    // 2. Key unreadable in BEFORE snapshot must not be deleted in undo .reg.
+    let mut before_warn = Snapshot::empty(BTreeSet::from([Scope::Registry]), Some("before".into()));
+    before_warn.warnings.push(CollectionWarning {
+        scope: Scope::Registry,
+        target: r"HKEY_LOCAL_MACHINE\SOFTWARE\Protected".to_string(),
+        message: "access denied".to_string(),
+    });
+    let mut after_seen = Snapshot::empty(BTreeSet::from([Scope::Registry]), Some("after".into()));
+    after_seen.registry.keys.insert(
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\Protected".to_string(),
+        RegistryKeySnapshot {
+            path: r"HKEY_LOCAL_MACHINE\SOFTWARE\Protected".to_string(),
+            values: BTreeMap::new(),
+        },
+    );
+    after_seen.registry.keys.insert(
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\TrulyNew".to_string(),
+        RegistryKeySnapshot {
+            path: r"HKEY_LOCAL_MACHINE\SOFTWARE\TrulyNew".to_string(),
+            values: BTreeMap::new(),
+        },
+    );
+    let warn_diff = compute_diff(&before_warn, &after_seen, DiffOptions::default());
+    let warn_undo = generate_undo_reg(&warn_diff, RegExportOptions::default());
+    assert_eq!(warn_undo.keys_to_delete, 1);
+    assert!(
+        !warn_undo
+            .content
+            .contains("[-HKEY_LOCAL_MACHINE\\SOFTWARE\\Protected]")
+    );
+    assert!(
+        warn_undo
+            .content
+            .contains("[-HKEY_LOCAL_MACHINE\\SOFTWARE\\TrulyNew]")
+    );
+
+    // 3. Multiline installer_command must stay inside comment and preserve CRLF-only lines,
+    //    and REG_SZ with embedded NUL must encode via hex(1): instead of raw NUL inside quotes.
+    let mut before_nul = Snapshot::empty(BTreeSet::from([Scope::Registry]), Some("before".into()));
+    let mut before_vals = BTreeMap::new();
+    before_vals.insert(
+        "SplitVal".to_string(),
+        RegValue::from_raw(1, &[b'a', 0, 0, 0, b'b', 0, 0, 0]),
+    );
+    before_nul.registry.keys.insert(
+        r"HKEY_CURRENT_USER\SOFTWARE\Acme".to_string(),
+        RegistryKeySnapshot {
+            path: r"HKEY_CURRENT_USER\SOFTWARE\Acme".to_string(),
+            values: before_vals,
+        },
+    );
+    let mut after_nul = Snapshot::empty(BTreeSet::from([Scope::Registry]), Some("after".into()));
+    let mut after_vals = BTreeMap::new();
+    after_vals.insert("SplitVal".to_string(), RegValue::Sz("changed".to_string()));
+    after_nul.registry.keys.insert(
+        r"HKEY_CURRENT_USER\SOFTWARE\Acme".to_string(),
+        RegistryKeySnapshot {
+            path: r"HKEY_CURRENT_USER\SOFTWARE\Acme".to_string(),
+            values: after_vals,
+        },
+    );
+    let mut nul_diff = compute_diff(&before_nul, &after_nul, DiffOptions::default());
+    nul_diff.installer_command =
+        Some("sh -c \"true\n[-HKEY_LOCAL_MACHINE\\SOFTWARE\\Victim]\"".to_string());
+    let nul_undo = generate_undo_reg(&nul_diff, RegExportOptions::default());
+    assert!(
+        !nul_undo
+            .content
+            .contains("\n[-HKEY_LOCAL_MACHINE\\SOFTWARE\\Victim]")
+    );
+    assert!(
+        !nul_undo.content.replace("\r\n", "").contains(['\r', '\n']),
+        "undo.reg must use CRLF line endings exclusively"
+    );
+    assert!(
+        nul_undo.content.contains("\"SplitVal\"=hex(1):"),
+        "REG_SZ with embedded NUL must use hex(1): encoding, got:\n{}",
+        nul_undo.content
+    );
+    assert!(!nul_undo.content.contains('\0'));
+}
+
+#[test]
+fn load_json_rejects_unsupported_schema_versions_and_atomic_write_cleans_temps() {
+    let tmp = TempDir::new().unwrap();
+    let snap_path = tmp.path().join("bad_snap.json");
+    let snap = Snapshot {
+        schema_version: 99,
+        ..Snapshot::default()
+    };
+    snap.save_json(&snap_path).unwrap();
+    let err = Snapshot::load_json(&snap_path).expect_err("must reject schema_version 99");
+    assert!(matches!(
+        err,
+        installdiff::error::InstallDiffError::UnsupportedSchemaVersion {
+            kind: "snapshot",
+            found: 99,
+            expected: 1
+        }
+    ));
+
+    let diff_path = tmp.path().join("bad_diff.json");
+    let mut diff = compute_diff(
+        &Snapshot::default(),
+        &Snapshot::default(),
+        DiffOptions::default(),
+    );
+    diff.schema_version = 42;
+    diff.save_json(&diff_path).unwrap();
+    let err = SnapshotDiff::load_json(&diff_path).expect_err("must reject diff schema_version 42");
+    assert!(matches!(
+        err,
+        installdiff::error::InstallDiffError::UnsupportedSchemaVersion {
+            kind: "diff",
+            found: 42,
+            expected: 1
+        }
+    ));
+
+    // Attempting to write over a directory target must fail cleanly and leave no temp files.
+    let dir_target = tmp.path().join("existing_dir");
+    std::fs::create_dir(&dir_target).unwrap();
+    assert!(snap.save_json(&dir_target).is_err());
+    let leaked: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.contains("installdiff-tmp")
+                || std::path::Path::new(name.as_ref())
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        })
+        .collect();
+    assert!(leaked.is_empty(), "temp file leaked: {leaked:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_hosts_and_folders_emit_warnings_without_false_deletion_diffs() {
+    use installdiff::collectors::folders::collect_single_folder;
+    use installdiff::collectors::hosts::collect_hosts_file;
+    use installdiff::config::FolderWatchTarget;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let hosts_path = tmp.path().join("hosts");
+    std::fs::write(&hosts_path, "127.0.0.1 app.local\n").unwrap();
+    let watched_dir = tmp.path().join("watched");
+    std::fs::create_dir(&watched_dir).unwrap();
+    std::fs::write(watched_dir.join("keep.txt"), "hello").unwrap();
+
+    let mut before = Snapshot::default();
+    before.hosts = Some(collect_hosts_file(&hosts_path, &mut before.warnings));
+    before.folders.push(collect_single_folder(
+        &FolderWatchTarget::new("Watched", &watched_dir),
+        &mut before.warnings,
+    ));
+    assert_eq!(before.warnings.len(), 0);
+
+    // Make hosts file and watched directory unreadable (non-root)
+    std::fs::set_permissions(&hosts_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(&watched_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut after = Snapshot::default();
+    after.hosts = Some(collect_hosts_file(&hosts_path, &mut after.warnings));
+    after.folders.push(collect_single_folder(
+        &FolderWatchTarget::new("Watched", &watched_dir),
+        &mut after.warnings,
+    ));
+
+    // Restore permissions immediately so TempDir cleans up cleanly even on assertion failure
+    std::fs::set_permissions(&hosts_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&watched_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        after.warnings.len() >= 2,
+        "expected warnings for unreadable hosts and folder, got: {:?}",
+        after.warnings
+    );
+
+    let diff = compute_diff(&before, &after, DiffOptions::default());
+    assert!(
+        diff.hosts.is_none(),
+        "unreadable hosts file must not fabricate a deleted-hosts diff"
+    );
+    assert!(
+        diff.folders.is_empty(),
+        "unreadable folder must not fabricate false child removals: {:?}",
+        diff.folders
+    );
+}
+
+#[test]
+fn top_level_keys_boundary_and_atomic_persistence_regression() {
+    use installdiff::diff::registry::diff_registry;
+    use installdiff::model::{RegValue, RegistryKeySnapshot, RegistrySnapshot};
+
+    // Sibling keys sharing a string prefix (`App` vs `App2`) must both be kept, while
+    // true child subkeys (`App\Sub`, case-insensitive `app\sub\leaf`) must be collapsed.
+    let before = RegistrySnapshot::default();
+    let mut after = RegistrySnapshot::default();
+    for path in [
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\App",
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\App\Sub",
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\app\sub\Leaf",
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\App2",
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\App2\Settings",
+    ] {
+        after.keys.insert(
+            path.to_string(),
+            RegistryKeySnapshot {
+                path: path.to_string(),
+                values: BTreeMap::from([(String::new(), RegValue::Sz("v".to_string()))]),
+            },
+        );
+    }
+
+    let reg_diff = diff_registry(&before, &after);
+    let top_paths: Vec<&str> = reg_diff
+        .top_level_added_keys()
+        .into_iter()
+        .map(|k| k.path.as_str())
+        .collect();
+    assert_eq!(
+        top_paths,
+        vec![
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\App",
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\App2",
+        ]
+    );
+
+    // Atomic JSON, report, and .reg writes replace existing files cleanly with no leftover .tmp files.
+    let dir = tempfile::tempdir().unwrap();
+    let snap_path = dir.path().join("snap.json");
+    let diff_path = dir.path().join("diff.json");
+    let report_path = dir.path().join("report.md");
+    let reg_path = dir.path().join("undo.reg");
+    std::fs::write(&snap_path, b"corrupt prior").unwrap();
+
+    let snap = Snapshot::default();
+    snap.save_json(&snap_path).unwrap();
+    assert_eq!(Snapshot::load_json(&snap_path).unwrap(), snap);
+
+    let diff = compute_diff(&snap, &snap, DiffOptions::default());
+    diff.save_json(&diff_path).unwrap();
+    assert_eq!(
+        SnapshotDiff::load_json(&diff_path).unwrap().summary,
+        diff.summary
+    );
+
+    installdiff::report::write_report_file(&report_path, "# Report\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&report_path).unwrap(), "# Report\n");
+
+    let undo = generate_undo_reg(&diff, RegExportOptions::default());
+    undo.write_to_file(&reg_path, RegEncoding::Utf8).unwrap();
+    assert!(
+        std::fs::read_to_string(&reg_path)
+            .unwrap()
+            .contains("Windows Registry Editor")
+    );
+
+    let mut files: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        vec!["diff.json", "report.md", "snap.json", "undo.reg"]
+    );
+}
+
+#[test]
+#[ignore = "micro-benchmark; run with `cargo test --release --test diff_and_undo_integration perf_benchmark_registry_diff_and_top_level_keys -- --ignored --nocapture`"]
+fn perf_benchmark_registry_diff_and_top_level_keys() {
+    use installdiff::diff::registry::diff_registry;
+    use installdiff::model::{RegValue, RegistryKeySnapshot, RegistrySnapshot};
+    use std::time::Instant;
+
+    let before = RegistrySnapshot::default();
+    let mut after = RegistrySnapshot::default();
+    for i in 0..4_000usize {
+        let parent_path = format!(r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\AppExt.{i:05}");
+        let mut pvals = BTreeMap::new();
+        pvals.insert(String::new(), RegValue::Sz(format!("App File Type {i}")));
+        after.keys.insert(
+            parent_path.clone(),
+            RegistryKeySnapshot {
+                path: parent_path.clone(),
+                values: pvals,
+            },
+        );
+
+        let child_path = format!(r"{parent_path}\shell\open\command");
+        let mut cvals = BTreeMap::new();
+        cvals.insert(
+            String::new(),
+            RegValue::Sz(format!(r#""C:\Program Files\App\app.exe" "%1" --id={i}"#)),
+        );
+        after.keys.insert(
+            child_path.clone(),
+            RegistryKeySnapshot {
+                path: child_path,
+                values: cvals,
+            },
+        );
+    }
+
+    let t0 = Instant::now();
+    let reg_diff = diff_registry(&before, &after);
+    let diff_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = Instant::now();
+    let top = reg_diff.top_level_added_keys();
+    let top_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    assert_eq!(reg_diff.added_keys.len(), 8_000);
+    assert_eq!(top.len(), 4_000);
+    println!(
+        "BENCH installdiff diff_registry_8k={diff_ms:.2}ms top_level_added_keys_8k={top_ms:.2}ms"
+    );
+}

@@ -113,30 +113,26 @@ impl Snapshot {
         }
     }
 
-    /// Saves this snapshot to disk as pretty-printed JSON.
+    /// Saves this snapshot atomically to disk as pretty-printed JSON.
     pub fn save_json(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| InstallDiffError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let json = serde_json::to_string_pretty(self)?;
-        fs::write(path, json).map_err(|source| InstallDiffError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        crate::atomic_io::write_json_pretty_atomic(path, self)
     }
 
-    /// Loads a snapshot from a JSON file on disk.
+    /// Loads a snapshot from a JSON file on disk and validates its schema version.
     pub fn load_json(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path).map_err(|source| InstallDiffError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        Ok(serde_json::from_str(&raw)?)
+        let snapshot: Self = serde_json::from_str(&raw)?;
+        if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
+            return Err(InstallDiffError::UnsupportedSchemaVersion {
+                kind: "snapshot",
+                found: snapshot.schema_version,
+                expected: SNAPSHOT_SCHEMA_VERSION,
+            });
+        }
+        Ok(snapshot)
     }
 }
 

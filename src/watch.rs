@@ -28,6 +28,7 @@ pub struct WatchOptions {
     pub undo_reg_path: Option<PathBuf>,
     pub save_snapshots: bool,
     pub no_save: bool,
+    pub redact: bool,
     pub wait_after_secs: u64,
     pub pause_after_exit: bool,
 }
@@ -69,7 +70,34 @@ pub fn run_watch(collector: &dyn SystemCollector, options: &WatchOptions) -> Res
     let command_display = format_command_line(&options.command);
 
     // 1. Before snapshot
-    let before = collect_snapshot(collector, &options.collection, Some("before".to_string()))?;
+    let raw_before = collect_snapshot(collector, &options.collection, Some("before".to_string()))?;
+
+    // Resolve output directory early and persist before.json BEFORE launching the installer so
+    // an installer reboot, crash, cancellation, or after-snapshot error never loses the baseline.
+    let resolved_out_dir = if options.no_save {
+        None
+    } else if let Some(dir) = &options.out_dir {
+        Some(dir.clone())
+    } else if options.report_path.is_none() && options.undo_reg_path.is_none() {
+        Some(default_watch_out_dir(program))
+    } else {
+        None
+    };
+
+    let pre_saved_before = if options.save_snapshots
+        && let Some(dir) = &resolved_out_dir
+    {
+        let before_path = dir.join("before.json");
+        // Persist the same privacy posture that later artifacts will use.
+        if options.redact {
+            crate::redact::redact_snapshot(&raw_before).save_json(&before_path)?;
+        } else {
+            raw_before.save_json(&before_path)?;
+        }
+        Some(before_path)
+    } else {
+        None
+    };
 
     // 2. Execute installer process
     let started = Instant::now();
@@ -77,7 +105,7 @@ pub fn run_watch(collector: &dyn SystemCollector, options: &WatchOptions) -> Res
         .args(args)
         .status()
         .map_err(|source| InstallDiffError::InstallerExecution {
-            command: command_display.clone(),
+            command: crate::redact::redact_command_line(&command_display),
             source,
         })?;
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -91,19 +119,38 @@ pub fn run_watch(collector: &dyn SystemCollector, options: &WatchOptions) -> Res
     }
 
     // 4. After snapshot (always captured even on non-zero exit so partial installs are diffed)
-    let after = collect_snapshot(collector, &options.collection, Some("after".to_string()))?;
+    let raw_after = collect_snapshot(collector, &options.collection, Some("after".to_string()))?;
 
-    // 5. Diff + undo .reg + rendered report
-    let mut diff = compute_diff(&before, &after, options.diff_options);
-    diff.installer_command = Some(command_display);
-    diff.installer_exit_code = status.code();
-    diff.installer_duration_ms = Some(elapsed_ms);
+    // 5. Diff + undo .reg + rendered report (compute diff before redacting so change detection is exact)
+    let mut raw_diff = compute_diff(&raw_before, &raw_after, options.diff_options);
+    raw_diff.installer_command = Some(command_display);
+    raw_diff.installer_exit_code = status.code();
+    raw_diff.installer_duration_ms = Some(elapsed_ms);
 
-    let undo_reg = generate_undo_reg(&diff, options.reg_options);
+    let undo_reg = generate_undo_reg(&raw_diff, options.reg_options);
+
+    let (before, after, diff) = if options.redact {
+        (
+            crate::redact::redact_snapshot(&raw_before),
+            crate::redact::redact_snapshot(&raw_after),
+            crate::redact::redact_diff(&raw_diff),
+        )
+    } else {
+        (raw_before, raw_after, raw_diff)
+    };
+
     let rendered_report = render_report(&diff, options.report_format, options.render_options)?;
 
     // 6. Persist requested / default artifacts
-    let artifacts = persist_watch_artifacts(options, program, &before, &after, &diff, &undo_reg)?;
+    let artifacts = persist_watch_artifacts(
+        options,
+        resolved_out_dir.as_deref(),
+        pre_saved_before,
+        &before,
+        &after,
+        &diff,
+        &undo_reg,
+    )?;
 
     Ok(WatchOutcome {
         before,
@@ -117,7 +164,8 @@ pub fn run_watch(collector: &dyn SystemCollector, options: &WatchOptions) -> Res
 
 fn persist_watch_artifacts(
     options: &WatchOptions,
-    executable: &str,
+    resolved_out_dir: Option<&Path>,
+    pre_saved_before: Option<PathBuf>,
     before: &Snapshot,
     after: &Snapshot,
     diff: &SnapshotDiff,
@@ -129,21 +177,18 @@ fn persist_watch_artifacts(
         return Ok(written);
     }
 
-    let resolved_out_dir = if let Some(dir) = &options.out_dir {
-        Some(dir.clone())
-    } else if options.report_path.is_none() && options.undo_reg_path.is_none() {
-        Some(default_watch_out_dir(executable))
-    } else {
-        None
-    };
-
-    if let Some(dir) = &resolved_out_dir {
-        written.out_dir = Some(dir.clone());
+    if let Some(dir) = resolved_out_dir {
+        written.out_dir = Some(dir.to_path_buf());
 
         if options.save_snapshots {
-            let before_path = dir.join("before.json");
+            let before_path = if let Some(path) = pre_saved_before {
+                path
+            } else {
+                let path = dir.join("before.json");
+                before.save_json(&path)?;
+                path
+            };
             let after_path = dir.join("after.json");
-            before.save_json(&before_path)?;
             after.save_json(&after_path)?;
             written.before_snapshot = Some(before_path);
             written.after_snapshot = Some(after_path);
@@ -196,7 +241,7 @@ fn persist_watch_artifacts(
     Ok(written)
 }
 
-/// Generates a tidy timestamped artifact directory under `installdiff-runs/`.
+/// Generates a tidy unique timestamped artifact directory under `installdiff-runs/`.
 pub fn default_watch_out_dir(executable: &str) -> PathBuf {
     let stem = Path::new(executable)
         .file_stem()
@@ -218,7 +263,18 @@ pub fn default_watch_out_dir(executable: &str) -> PathBuf {
         sanitized.as_str()
     };
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    PathBuf::from("installdiff-runs").join(format!("{stamp}_{clean_stem}"))
+    let root = PathBuf::from("installdiff-runs");
+    let base = root.join(format!("{stamp}_{clean_stem}"));
+    if std::fs::symlink_metadata(&base).is_err() {
+        return base;
+    }
+    for n in 1..=9999u32 {
+        let candidate = root.join(format!("{stamp}_{clean_stem}-{n}"));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    base
 }
 
 /// Formats a command vector for readable display and `.reg` header comments.

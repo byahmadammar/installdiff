@@ -219,6 +219,12 @@ Windows Registry Editor Version 5.00
 - **Administrator elevation**: Running from an elevated PowerShell/CMD prompt is recommended so InstallDiff can inspect restricted `HKLM` subkeys, all services, and all machine scheduled tasks. Any restricted item encountered without elevation is logged cleanly as a non-fatal warning rather than aborting the snapshot.
 - **Always review `undo.reg` before importing**: Registry rollbacks only undo registry changes (not files, services' binaries, or scheduled task XML files) and should be inspected before running `reg import undo.reg`.
 
+## Privacy & Data Handling
+
+- **100% Local & Offline**: `InstallDiff` makes zero outbound network calls and collects zero telemetry.
+- **What `installdiff-runs/` Contains**: By default, `watch` writes `before.json`, `after.json`, `diff.json`, `report.*`, and `undo.reg`. Unredacted snapshots include hostnames, user profile paths, task principals, persistent environment variables (including `HKCU\Environment` and `Session Manager\Environment`), and `hosts` entries. Use `--no-snapshots` or `--no-save` to minimize disk artifacts.
+- **Redacted Reports & Snapshots (`--redact`)**: Pass `--redact` to `watch`, `snapshot`, or `diff` to scrub hostnames, OS usernames in paths, task principals, sensitive environment variables (across both `env` and `Environment` registry keys), and installer CLI credentials before sharing files. Installer command comments written into `undo.reg` are automatically scrubbed for common CLI password/token/key flags.
+
 ---
 
 ## Development & Verification

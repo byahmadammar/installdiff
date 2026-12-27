@@ -127,7 +127,8 @@ fn non_empty(opt: Option<String>) -> Option<String> {
 
 fn parse_tasks_xml_internal(xml: &str, fallback_path: Option<&str>) -> Vec<ScheduledTask> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    // Keep trim_text(false) so whitespace adjacent to XML entities (Event::GeneralRef)
+    // is preserved; outer whitespace is trimmed once per element on Event::End.
     // Tolerate minor formatting variations in third-party task XML.
     reader.config_mut().check_end_names = false;
 
@@ -140,9 +141,8 @@ fn parse_tasks_xml_internal(xml: &str, fallback_path: Option<&str>) -> Vec<Sched
     loop {
         match reader.read_event() {
             Ok(Event::Comment(e)) => {
-                if current_task.is_none()
-                    && let Ok(comment) = e.unescape()
-                {
+                if current_task.is_none() {
+                    let comment = e.xml10_content();
                     let trimmed = comment.trim();
                     if trimmed.starts_with('\\') {
                         pending_comment_uri = Some(trimmed.to_string());
@@ -176,13 +176,17 @@ fn parse_tasks_xml_internal(xml: &str, fallback_path: Option<&str>) -> Vec<Sched
                 }
             }
             Ok(Event::Text(e)) => {
-                if let Ok(decoded) = e.unescape() {
-                    text_buf.push_str(&decoded);
+                text_buf.push_str(&e.xml10_content());
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Ok(Some(ch)) = e.resolve_char_ref() {
+                    text_buf.push(ch);
+                } else if let Some(resolved) = quick_xml::escape::resolve_xml_entity(e.as_ref()) {
+                    text_buf.push_str(resolved);
                 }
             }
             Ok(Event::CData(e)) => {
-                let raw = String::from_utf8_lossy(e.as_ref());
-                text_buf.push_str(&raw);
+                text_buf.push_str(e.as_ref());
             }
             Ok(Event::End(e)) => {
                 let tag = local_tag_name(e.name().as_ref());
@@ -287,10 +291,48 @@ fn parse_tasks_xml_internal(xml: &str, fallback_path: Option<&str>) -> Vec<Sched
     tasks
 }
 
-fn local_tag_name(raw: &[u8]) -> String {
-    let full = String::from_utf8_lossy(raw);
-    match full.rsplit_once(':') {
+fn local_tag_name(raw: &str) -> String {
+    match raw.rsplit_once(':') {
         Some((_, local)) => local.to_string(),
-        None => full.into_owned(),
+        None => raw.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescapes_named_and_numeric_entities_in_task_fields() {
+        let xml = r#"<!-- \Vendor\EscapedTask -->
+<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>Alice &amp; Bob</Author>
+    <Description>Check &lt;a&gt; &#38; &#x22;quoted&#x22;</Description>
+  </RegistrationInfo>
+  <Actions>
+    <Exec>
+      <Command>C:\Tools\app.exe</Command>
+      <Arguments>--flag=&quot;a &amp; b&quot;</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#;
+
+        let tasks = parse_schtasks_xml_one(xml);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].path, r"\Vendor\EscapedTask");
+        assert_eq!(tasks[0].author.as_deref(), Some("Alice & Bob"));
+        assert_eq!(
+            tasks[0].description.as_deref(),
+            Some("Check <a> & \"quoted\"")
+        );
+        assert_eq!(
+            tasks[0].actions,
+            vec![TaskAction::Exec {
+                command: r"C:\Tools\app.exe".to_string(),
+                arguments: Some("--flag=\"a & b\"".to_string()),
+                working_directory: None,
+            }]
+        );
     }
 }

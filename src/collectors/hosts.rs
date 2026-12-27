@@ -19,8 +19,19 @@ pub fn default_hosts_path() -> PathBuf {
 /// Collects a snapshot of the specified hosts file path.
 pub fn collect_hosts_file(path: &Path, warnings: &mut Vec<CollectionWarning>) -> HostsSnapshot {
     let path_str = path.to_string_lossy().into_owned();
-    if !path.exists() {
-        return HostsSnapshot::missing(path_str);
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return HostsSnapshot::missing(path_str);
+        }
+        Err(err) => {
+            warnings.push(CollectionWarning {
+                scope: Scope::Hosts,
+                target: path_str.clone(),
+                message: format!("unable to inspect hosts file: {err}"),
+            });
+            return HostsSnapshot::missing(path_str);
+        }
+        Ok(_) => {}
     }
 
     match fs::read(path) {
@@ -34,7 +45,13 @@ pub fn collect_hosts_file(path: &Path, warnings: &mut Vec<CollectionWarning>) ->
                 target: path_str.clone(),
                 message: format!("unable to read hosts file: {err}"),
             });
-            HostsSnapshot::missing(path_str)
+            HostsSnapshot {
+                path: path_str,
+                exists: true,
+                sha256: None,
+                raw_lines: Vec::new(),
+                entries: Vec::new(),
+            }
         }
     }
 }

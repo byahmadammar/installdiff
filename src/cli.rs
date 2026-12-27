@@ -222,6 +222,10 @@ pub struct WatchArgs {
     #[arg(long)]
     pub no_color: bool,
 
+    /// Redact hostnames, usernames in paths, task principals, sensitive env/registry values, and CLI secrets.
+    #[arg(long)]
+    pub redact: bool,
+
     /// Installer executable and arguments (pass after `--`).
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     pub installer: Vec<String>,
@@ -239,6 +243,10 @@ pub struct SnapshotArgs {
     /// Optional human-readable label embedded in snapshot metadata.
     #[arg(long)]
     pub label: Option<String>,
+
+    /// Redact hostnames, usernames in paths, task principals, and sensitive env/registry values before saving.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 #[derive(Debug, Args)]
@@ -284,6 +292,10 @@ pub struct DiffArgs {
     /// Disable ANSI color output.
     #[arg(long)]
     pub no_color: bool,
+
+    /// Redact hostnames, usernames in paths, task principals, sensitive env/registry values, and CLI secrets in reports/diff JSON.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 #[derive(Debug, Args)]
@@ -364,6 +376,7 @@ fn handle_watch(args: WatchArgs) -> Result<()> {
         undo_reg_path: args.undo_reg,
         save_snapshots: !args.no_snapshots,
         no_save: args.no_save,
+        redact: args.redact,
         wait_after_secs: args.wait_after,
         pause_after_exit: args.pause,
     };
@@ -396,7 +409,12 @@ fn handle_watch(args: WatchArgs) -> Result<()> {
 fn handle_snapshot(args: SnapshotArgs) -> Result<()> {
     let collector = live_collector()?;
     let config = args.collection.into_config()?;
-    let snapshot = collect_snapshot(collector.as_ref(), &config, args.label)?;
+    let raw_snapshot = collect_snapshot(collector.as_ref(), &config, args.label)?;
+    let snapshot = if args.redact {
+        crate::redact::redact_snapshot(&raw_snapshot)
+    } else {
+        raw_snapshot
+    };
     snapshot
         .save_json(&args.output)
         .with_context(|| format!("failed to save snapshot to {}", args.output.display()))?;
@@ -419,7 +437,7 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
     let after = Snapshot::load_json(&args.after)
         .with_context(|| format!("failed to load after snapshot {}", args.after.display()))?;
 
-    let diff = compute_diff(
+    let raw_diff = compute_diff(
         &before,
         &after,
         DiffOptions {
@@ -427,6 +445,11 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
             include_folder_mtimes: args.include_folder_mtimes,
         },
     );
+    let diff = if args.redact {
+        crate::redact::redact_diff(&raw_diff)
+    } else {
+        raw_diff.clone()
+    };
 
     let format: ReportFormat = args.format.into();
     let stdout_report = render_report(
@@ -463,7 +486,7 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
     if let Some(undo_path) = &args.undo_reg {
         let encoding: RegEncoding = args.reg_encoding.into();
         let undo = generate_undo_reg(
-            &diff,
+            &raw_diff,
             RegExportOptions {
                 encoding,
                 include_comments: true,

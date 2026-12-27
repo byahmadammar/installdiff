@@ -78,30 +78,26 @@ pub struct SnapshotDiff {
 }
 
 impl SnapshotDiff {
-    /// Saves this diff to disk as pretty-printed JSON.
+    /// Saves this diff atomically to disk as pretty-printed JSON.
     pub fn save_json(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| InstallDiffError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let json = serde_json::to_string_pretty(self)?;
-        fs::write(path, json).map_err(|source| InstallDiffError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        crate::atomic_io::write_json_pretty_atomic(path, self)
     }
 
-    /// Loads a previously saved `SnapshotDiff` from JSON.
+    /// Loads a previously saved `SnapshotDiff` from JSON and validates its schema version.
     pub fn load_json(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path).map_err(|source| InstallDiffError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        Ok(serde_json::from_str(&raw)?)
+        let diff: Self = serde_json::from_str(&raw)?;
+        if diff.schema_version != DIFF_SCHEMA_VERSION {
+            return Err(InstallDiffError::UnsupportedSchemaVersion {
+                kind: "diff",
+                found: diff.schema_version,
+                expected: DIFF_SCHEMA_VERSION,
+            });
+        }
+        Ok(diff)
     }
 }
 
@@ -117,13 +113,40 @@ pub fn compute_diff(before: &Snapshot, after: &Snapshot, options: DiffOptions) -
     let startup_entries = items::diff_startup(&before.startup_entries, &after.startup_entries);
     let registry = registry::diff_registry(&before.registry, &after.registry);
     let env = env::diff_env(&before.env, &after.env);
-    let hosts =
-        hosts::diff_hosts(before.hosts.as_ref(), after.hosts.as_ref()).filter(|h| !h.is_empty());
-    let folders = items::diff_folders(
+
+    // Do not fabricate false "hosts deleted / all mappings removed" diffs when either snapshot
+    // could not read the hosts file (the read error is preserved in warnings).
+    let hosts_unreadable = before
+        .warnings
+        .iter()
+        .chain(after.warnings.iter())
+        .any(|w| w.scope == crate::config::Scope::Hosts);
+    let hosts = if hosts_unreadable {
+        None
+    } else {
+        hosts::diff_hosts(before.hosts.as_ref(), after.hosts.as_ref()).filter(|h| !h.is_empty())
+    };
+
+    // Exclude folder roots whose directory listing failed from fabricating false removals.
+    let unreadable_folders: std::collections::BTreeSet<String> = before
+        .warnings
+        .iter()
+        .chain(after.warnings.iter())
+        .filter(|w| {
+            w.scope == crate::config::Scope::Folders
+                && (w.message.starts_with("unable to read directory:")
+                    || w.message.starts_with("unable to inspect directory:"))
+        })
+        .map(|w| w.target.to_ascii_lowercase())
+        .collect();
+    let folders: Vec<FolderDiff> = items::diff_folders(
         &before.folders,
         &after.folders,
         options.include_folder_mtimes,
-    );
+    )
+    .into_iter()
+    .filter(|fd| !unreadable_folders.contains(&fd.root_path.to_ascii_lowercase()))
+    .collect();
 
     let registry_values_changed: usize = registry
         .modified_keys

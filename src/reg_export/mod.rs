@@ -1,9 +1,8 @@
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 
 use crate::diff::{RegistryValueChange, SnapshotDiff};
-use crate::error::{InstallDiffError, Result};
+use crate::error::Result;
 use crate::model::{RegValue, encode_multi_sz_utf16le, encode_utf16le_nul};
 
 /// Output text encoding for exported Windows `.reg` files.
@@ -69,28 +68,70 @@ impl UndoRegExport {
         }
     }
 
-    /// Writes the encoded `.reg` file to disk, creating parent directories if necessary.
+    /// Writes the encoded `.reg` file atomically to disk, creating parent directories if necessary.
     pub fn write_to_file(&self, path: &Path, encoding: RegEncoding) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| InstallDiffError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
         let bytes = self.to_bytes(encoding);
-        fs::write(path, bytes).map_err(|source| InstallDiffError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        crate::atomic_io::write_bytes_atomic(path, &bytes)
     }
+}
+
+/// Returns `true` if `key_path` matches or lies beneath an unreadable registry warning target
+/// (case-insensitive, Windows backslash path boundaries).
+fn matches_unreadable_registry_target(key_path: &str, warning_target: &str) -> bool {
+    let key_upper = key_path.trim_end_matches('\\').to_ascii_uppercase();
+    let warn_upper = warning_target.trim_end_matches('\\').to_ascii_uppercase();
+    if warn_upper.is_empty() {
+        return false;
+    }
+    key_upper == warn_upper
+        || key_upper
+            .strip_prefix(&warn_upper)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Sanitizes arbitrary command text for inclusion in a single `;` `.reg` comment line so
+/// newlines or NULs can never break out into active `.reg` directives or violate CRLF endings.
+fn sanitize_reg_comment_line(input: &str) -> String {
+    input.replace("\r\n", " ").replace(['\r', '\n', '\0'], " ")
 }
 
 /// Generates a Windows Registry Editor Version 5.00 undo `.reg` script that reverts
 /// every captured registry change in `diff` back to the "before" state.
 pub fn generate_undo_reg(diff: &SnapshotDiff, options: RegExportOptions) -> UndoRegExport {
-    let top_added_keys = diff.registry.top_level_added_keys();
+    let before_missing_registry_scope = (!diff.before_metadata.scopes.is_empty()
+        || !diff.after_metadata.scopes.is_empty())
+        && !diff
+            .before_metadata
+            .scopes
+            .contains(&crate::config::Scope::Registry)
+        && diff
+            .after_metadata
+            .scopes
+            .contains(&crate::config::Scope::Registry);
+
+    let unreadable_before_targets: Vec<&str> = diff
+        .before_warnings
+        .iter()
+        .filter(|w| w.scope == crate::config::Scope::Registry)
+        .map(|w| w.target.as_str())
+        .collect();
+
+    let raw_top_added_keys = diff.registry.top_level_added_keys();
+    let mut top_added_keys = Vec::new();
+    let mut skipped_unreadable_deletions = Vec::new();
+    if !before_missing_registry_scope {
+        for key in raw_top_added_keys {
+            if unreadable_before_targets
+                .iter()
+                .any(|target| matches_unreadable_registry_target(&key.path, target))
+            {
+                skipped_unreadable_deletions.push(key);
+            } else {
+                top_added_keys.push(key);
+            }
+        }
+    }
+
     let removed_keys = diff.registry.removed_keys_parent_first();
 
     let keys_to_delete = top_added_keys.len();
@@ -127,13 +168,27 @@ pub fn generate_undo_reg(diff: &SnapshotDiff, options: RegExportOptions) -> Undo
             diff.generated_at.to_rfc3339()
         );
         if let Some(cmd) = &diff.installer_command {
-            let _ = write!(out, "; Installer command: {cmd}\r\n");
+            let safe_cmd = sanitize_reg_comment_line(&crate::redact::redact_command_line(cmd));
+            let _ = write!(out, "; Installer command: {safe_cmd}\r\n");
         }
         out.push_str("; WARNING: Review this file carefully before importing with regedit.exe or `reg import`.\r\n");
         let _ = write!(
             out,
             "; Undo summary: {keys_to_delete} key(s) to delete, {keys_to_recreate} key(s) to recreate, {values_to_delete} value(s) to delete, {values_to_restore} value(s) to restore\r\n\r\n"
         );
+        if before_missing_registry_scope {
+            out.push_str("; SAFETY GUARD: Key deletions omitted because the BEFORE snapshot did not capture the registry scope.\r\n\r\n");
+        }
+        for skipped in &skipped_unreadable_deletions {
+            let _ = write!(
+                out,
+                "; SAFETY GUARD: Skipped deleting {} because it was unreadable in the BEFORE snapshot.\r\n",
+                sanitize_reg_comment_line(&skipped.path)
+            );
+        }
+        if !skipped_unreadable_deletions.is_empty() {
+            out.push_str("\r\n");
+        }
     }
 
     if !top_added_keys.is_empty() {
@@ -217,13 +272,15 @@ pub fn format_value_name(name: &str) -> String {
     }
 }
 
-/// Escapes backslashes and double quotes for `.reg` v5.00 string literals.
+/// Escapes backslashes and double quotes for `.reg` v5.00 string literals and neutralizes raw
+/// line breaks / NULs that would corrupt `.reg` syntax.
 pub fn escape_reg_string(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
             '\\' => escaped.push_str("\\\\"),
             '"' => escaped.push_str("\\\""),
+            '\r' | '\n' | '\0' => escaped.push(' '),
             other => escaped.push(other),
         }
     }
@@ -234,8 +291,9 @@ pub fn escape_reg_string(input: &str) -> String {
 pub fn format_reg_value(value: &RegValue, prefix_len: usize) -> String {
     match value {
         RegValue::Sz(s) => {
-            // Literal CR/LF inside `"..."` is invalid in .reg syntax; encode as hex(1): UTF-16LE.
-            if s.contains('\r') || s.contains('\n') {
+            // Literal CR/LF/NUL inside `"..."` is invalid or truncates in .reg syntax;
+            // encode losslessly as hex(1): UTF-16LE.
+            if s.contains(['\r', '\n', '\0']) {
                 let bytes = encode_utf16le_nul(s);
                 format_hex_value("hex(1):", &bytes, prefix_len)
             } else {
