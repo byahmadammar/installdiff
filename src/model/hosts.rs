@@ -26,7 +26,14 @@ impl HostsSnapshot {
         let stripped = content.strip_prefix('\u{feff}').unwrap_or(content);
         let mut hasher = Sha256::new();
         hasher.update(stripped.as_bytes());
-        let digest = format!("{:x}", hasher.finalize());
+        let digest = hasher
+            .finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut acc, b| {
+                use std::fmt::Write;
+                let _ = write!(&mut acc, "{b:02x}");
+                acc
+            });
 
         let raw_lines: Vec<String> = stripped.lines().map(ToString::to_string).collect();
         let entries = parse_hosts_content(stripped);
