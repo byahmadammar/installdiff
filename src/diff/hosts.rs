@@ -67,31 +67,98 @@ pub fn diff_hosts(
         (None, Some(a)) => (HostsSnapshot::missing(a.path.clone()), a.clone()),
     };
 
-    let before_map = flatten_mappings(&b);
-    let after_map = flatten_mappings(&a);
+    let before_map = group_mappings(&b);
+    let after_map = group_mappings(&a);
+
+    let mut all_hosts: Vec<String> = before_map.keys().chain(after_map.keys()).cloned().collect();
+    all_hosts.sort();
+    all_hosts.dedup();
 
     let mut added_mappings = Vec::new();
     let mut removed_mappings = Vec::new();
     let mut modified_mappings = Vec::new();
 
-    for (norm_host, after_entry) in &after_map {
-        match before_map.get(norm_host) {
-            None => added_mappings.push(after_entry.clone()),
-            Some(before_entry) => {
-                if !before_entry.ip.eq_ignore_ascii_case(&after_entry.ip) {
-                    modified_mappings.push(HostsMappingModified {
-                        hostname: after_entry.hostname.clone(),
-                        before_ip: before_entry.ip.clone(),
-                        after_ip: after_entry.ip.clone(),
-                    });
+    for norm_host in all_hosts {
+        let before_list = before_map.get(&norm_host).map_or(&[][..], Vec::as_slice);
+        let after_list = after_map.get(&norm_host).map_or(&[][..], Vec::as_slice);
+
+        let mut before_matched = vec![false; before_list.len()];
+        let mut after_matched = vec![false; after_list.len()];
+
+        // 1. Exact IP matches (case-insensitive) cancel out 1-to-1.
+        for (bi, b_entry) in before_list.iter().enumerate() {
+            for (ai, a_entry) in after_list.iter().enumerate() {
+                if !after_matched[ai] && b_entry.ip.eq_ignore_ascii_case(&a_entry.ip) {
+                    before_matched[bi] = true;
+                    after_matched[ai] = true;
+                    break;
                 }
             }
         }
-    }
 
-    for (norm_host, before_entry) in &before_map {
-        if !after_map.contains_key(norm_host) {
-            removed_mappings.push(before_entry.clone());
+        // 2. Pair remaining unmatched entries within the same IP family (IPv4 with IPv4, IPv6 with IPv6).
+        for want_ipv6 in [false, true] {
+            let mut b_rem = before_list
+                .iter()
+                .enumerate()
+                .filter(|(bi, m)| !before_matched[*bi] && m.ip.contains(':') == want_ipv6)
+                .map(|(bi, _)| bi)
+                .collect::<Vec<_>>()
+                .into_iter();
+            let mut a_rem = after_list
+                .iter()
+                .enumerate()
+                .filter(|(ai, m)| !after_matched[*ai] && m.ip.contains(':') == want_ipv6)
+                .map(|(ai, _)| ai)
+                .collect::<Vec<_>>()
+                .into_iter();
+
+            while let (Some(bi), Some(ai)) = (b_rem.next(), a_rem.next()) {
+                before_matched[bi] = true;
+                after_matched[ai] = true;
+                modified_mappings.push(HostsMappingModified {
+                    hostname: after_list[ai].hostname.clone(),
+                    before_ip: before_list[bi].ip.clone(),
+                    after_ip: after_list[ai].ip.clone(),
+                });
+            }
+        }
+
+        // 3. Pair any single remaining cross-family repoint (e.g. IPv4 replaced with IPv6).
+        let mut b_any = before_list
+            .iter()
+            .enumerate()
+            .filter(|(bi, _)| !before_matched[*bi])
+            .map(|(bi, _)| bi)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let mut a_any = after_list
+            .iter()
+            .enumerate()
+            .filter(|(ai, _)| !after_matched[*ai])
+            .map(|(ai, _)| ai)
+            .collect::<Vec<_>>()
+            .into_iter();
+        while let (Some(bi), Some(ai)) = (b_any.next(), a_any.next()) {
+            before_matched[bi] = true;
+            after_matched[ai] = true;
+            modified_mappings.push(HostsMappingModified {
+                hostname: after_list[ai].hostname.clone(),
+                before_ip: before_list[bi].ip.clone(),
+                after_ip: after_list[ai].ip.clone(),
+            });
+        }
+
+        // 4. Anything left unmatched is genuinely added or removed.
+        for (ai, a_entry) in after_list.iter().enumerate() {
+            if !after_matched[ai] {
+                added_mappings.push(a_entry.clone());
+            }
+        }
+        for (bi, b_entry) in before_list.iter().enumerate() {
+            if !before_matched[bi] {
+                removed_mappings.push(b_entry.clone());
+            }
         }
     }
 
@@ -117,17 +184,19 @@ pub fn diff_hosts(
     })
 }
 
-fn flatten_mappings(snapshot: &HostsSnapshot) -> BTreeMap<String, HostsMapping> {
-    let mut map = BTreeMap::new();
+fn group_mappings(snapshot: &HostsSnapshot) -> BTreeMap<String, Vec<HostsMapping>> {
+    let mut map: BTreeMap<String, Vec<HostsMapping>> = BTreeMap::new();
     for entry in &snapshot.entries {
         for host in &entry.hostnames {
             let norm = host.to_ascii_lowercase();
-            // Keep first effective mapping per hostname (Windows resolver precedence).
-            map.entry(norm).or_insert_with(|| HostsMapping {
-                hostname: host.clone(),
-                ip: entry.ip.clone(),
-                comment: entry.comment.clone(),
-            });
+            let list = map.entry(norm).or_default();
+            if !list.iter().any(|m| m.ip.eq_ignore_ascii_case(&entry.ip)) {
+                list.push(HostsMapping {
+                    hostname: host.clone(),
+                    ip: entry.ip.clone(),
+                    comment: entry.comment.clone(),
+                });
+            }
         }
     }
     map
@@ -198,5 +267,27 @@ mod tests {
         assert!(!diff.existed_before);
         assert!(diff.exists_after);
         assert_eq!(diff.added_mappings.len(), 1);
+    }
+
+    #[test]
+    fn preserves_multiple_ipv4_and_ipv6_mappings_per_hostname() {
+        let b = HostsSnapshot::from_content(
+            "hosts",
+            "127.0.0.1 localhost\n10.0.0.1 app.local\n::1 app.local\n",
+        );
+        let a = HostsSnapshot::from_content(
+            "hosts",
+            "127.0.0.1 localhost\n::1 localhost\n10.0.0.2 app.local\n::1 app.local\n",
+        );
+
+        let diff = diff_hosts(Some(&b), Some(&a)).unwrap();
+        assert_eq!(diff.added_mappings.len(), 1);
+        assert_eq!(diff.added_mappings[0].hostname, "localhost");
+        assert_eq!(diff.added_mappings[0].ip, "::1");
+        assert_eq!(diff.removed_mappings.len(), 0);
+        assert_eq!(diff.modified_mappings.len(), 1);
+        assert_eq!(diff.modified_mappings[0].hostname, "app.local");
+        assert_eq!(diff.modified_mappings[0].before_ip, "10.0.0.1");
+        assert_eq!(diff.modified_mappings[0].after_ip, "10.0.0.2");
     }
 }

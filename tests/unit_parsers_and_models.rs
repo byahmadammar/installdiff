@@ -125,6 +125,19 @@ fn reg_value_raw_decoding_and_utf16_roundtrips() {
     assert_eq!(empty_multi, vec![0, 0]);
     assert_eq!(decode_utf16le_multi_sz(&empty_multi), Vec::<String>::new());
 
+    // REG_MULTI_SZ with empty / NUL items must filter them rather than prematurely terminating
+    let with_empties = vec![
+        "First".to_string(),
+        String::new(),
+        "\0".to_string(),
+        "Second".to_string(),
+    ];
+    let encoded_filtered = encode_multi_sz_utf16le(&with_empties);
+    assert_eq!(
+        decode_utf16le_multi_sz(&encoded_filtered),
+        vec!["First".to_string(), "Second".to_string()]
+    );
+
     // REG_DWORD, REG_DWORD_BIG_ENDIAN, REG_QWORD
     assert_eq!(
         RegValue::from_raw(4, &0x1234_5678u32.to_le_bytes()),
@@ -352,4 +365,52 @@ fn top_level_folder_scanner_captures_dirs_and_files_only_depth_one() {
     assert_eq!(snap.entries[1].name, "VendorApp");
     assert_eq!(snap.entries[1].kind, FolderEntryKind::Directory);
     assert_eq!(snap.entries[1].size_bytes, None);
+}
+
+#[test]
+fn legacy_snapshot_json_deserializes_with_default_provenance_and_service_fields() {
+    use installdiff::model::{ServiceKind, ServiceStartType, Snapshot};
+
+    let legacy_json = r#"{
+  "schema_version": 1,
+  "metadata": {
+    "captured_at": "2026-01-01T00:00:00Z",
+    "hostname": "LEGACY-HOST",
+    "os": "windows",
+    "arch": "x86_64",
+    "installdiff_version": "1.0.0",
+    "scopes": ["programs", "services", "registry"],
+    "label": "legacy"
+  },
+  "programs": [],
+  "services": [
+    {
+      "name": "LegacySvc",
+      "display_name": "Legacy Service",
+      "binary_path": "C:\\Legacy\\svc.exe",
+      "start_type": "auto",
+      "kind": "win32_own_process",
+      "account": "LocalSystem",
+      "description": null,
+      "state": "running"
+    }
+  ],
+  "scheduled_tasks": [],
+  "startup_entries": [],
+  "registry": { "keys": {} },
+  "env": { "machine": {}, "user": {} },
+  "hosts": null,
+  "folders": [],
+  "warnings": []
+}"#;
+
+    let snap: Snapshot = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(snap.metadata.registry_targets.len(), 0);
+    assert_eq!(snap.metadata.registry_excludes.len(), 0);
+    assert_eq!(snap.services.len(), 1);
+    assert_eq!(snap.services[0].name, "LegacySvc");
+    assert_eq!(snap.services[0].start_type, ServiceStartType::Auto);
+    assert_eq!(snap.services[0].kind, ServiceKind::Win32OwnProcess);
+    assert_eq!(snap.services[0].service_dll, None);
+    assert_eq!(snap.services[0].failure_command, None);
 }

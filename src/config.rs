@@ -102,6 +102,34 @@ impl RegistryWatchTarget {
         }
     }
 
+    /// Returns the relative key depth of `canonical_path` beneath this watch target (`Some(0)` if
+    /// equal to `self.full_path()`, `Some(1)` for direct child, etc.), or `None` if outside it.
+    pub fn relative_depth(&self, canonical_path: &str) -> Option<usize> {
+        let target_norm = self
+            .full_path()
+            .trim()
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let path_norm = canonical_path
+            .trim()
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+
+        if path_norm == target_norm {
+            return Some(0);
+        }
+
+        let rest = path_norm.strip_prefix(&target_norm)?.strip_prefix('\\')?;
+        let depth = rest.split('\\').filter(|seg| !seg.is_empty()).count();
+        Some(depth)
+    }
+
+    /// Returns `true` if `canonical_path` lies within this watch target's `max_depth`.
+    pub fn covers_path(&self, canonical_path: &str) -> bool {
+        self.relative_depth(canonical_path)
+            .is_some_and(|depth| depth <= self.max_depth)
+    }
+
     /// Parses a user-supplied spec like `HKLM\SOFTWARE\MyVendor` or `HKCU\SOFTWARE\MyApp@4`.
     pub fn parse(spec: &str, default_depth: usize) -> Result<Self> {
         let trimmed = spec.trim();
@@ -147,6 +175,20 @@ impl RegistryWatchTarget {
     }
 }
 
+/// Default cap on total registry keys captured per snapshot (`0` = unlimited).
+pub const DEFAULT_MAX_REG_KEYS: usize = 50_000;
+
+/// Default cap on individual registry value data size in bytes (`1 MiB`, `0` = unlimited up to 16 MiB).
+pub const DEFAULT_MAX_VALUE_BYTES: usize = 1_048_576;
+
+const fn default_max_reg_keys() -> usize {
+    DEFAULT_MAX_REG_KEYS
+}
+
+const fn default_max_value_bytes() -> usize {
+    DEFAULT_MAX_VALUE_BYTES
+}
+
 /// A monitored top-level filesystem folder with a human-readable label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderWatchTarget {
@@ -180,6 +222,12 @@ pub struct CollectionConfig {
     pub replace_default_folders: bool,
     /// Include hidden/system uninstall entries (`SystemComponent = 1`).
     pub include_system_components: bool,
+    /// Maximum total registry keys captured per snapshot (`0` = unlimited).
+    #[serde(default = "default_max_reg_keys")]
+    pub max_reg_keys: usize,
+    /// Maximum byte size per individual registry value (`0` = unlimited up to 16 MiB hard cap).
+    #[serde(default = "default_max_value_bytes")]
+    pub max_value_bytes: usize,
 }
 
 impl Default for CollectionConfig {
@@ -192,6 +240,8 @@ impl Default for CollectionConfig {
             extra_folders: Vec::new(),
             replace_default_folders: false,
             include_system_components: false,
+            max_reg_keys: DEFAULT_MAX_REG_KEYS,
+            max_value_bytes: DEFAULT_MAX_VALUE_BYTES,
         }
     }
 }
@@ -204,11 +254,133 @@ impl CollectionConfig {
 
     /// Returns `true` if a canonical registry path matches any configured exclusion pattern.
     pub fn is_registry_excluded(&self, full_path: &str) -> bool {
-        let lower = full_path.to_ascii_lowercase();
-        self.registry_excludes
-            .iter()
-            .any(|pattern| !pattern.is_empty() && lower.contains(&pattern.to_ascii_lowercase()))
+        is_path_excluded(full_path, &self.registry_excludes)
     }
+}
+
+/// Returns `true` if `full_path` matches any case-insensitive exclusion pattern.
+pub fn is_path_excluded(full_path: &str, excludes: &[String]) -> bool {
+    let lower = full_path.to_ascii_lowercase();
+    excludes
+        .iter()
+        .any(|pattern| !pattern.is_empty() && lower.contains(&pattern.to_ascii_lowercase()))
+}
+
+/// Returns `true` if `canonical_path` is covered by at least one watch target and not excluded
+/// along the walked subpath from that target down to `canonical_path`.
+pub fn is_registry_path_covered(
+    canonical_path: &str,
+    targets: &[RegistryWatchTarget],
+    excludes: &[String],
+) -> bool {
+    let path_norm = canonical_path.trim().trim_end_matches('\\');
+    for target in targets {
+        let Some(depth) = target.relative_depth(path_norm) else {
+            continue;
+        };
+        if depth > target.max_depth {
+            continue;
+        }
+        let target_full = target.full_path();
+        if is_path_excluded(&target_full, excludes) || is_path_excluded(path_norm, excludes) {
+            continue;
+        }
+        // Check intermediate segments from target_full down to path_norm as walk_key would.
+        let mut excluded_ancestor = false;
+        let target_len = target_full.len();
+        if path_norm.len() > target_len {
+            for (idx, b) in path_norm.bytes().enumerate() {
+                if idx > target_len && b == b'\\' && is_path_excluded(&path_norm[..idx], excludes) {
+                    excluded_ancestor = true;
+                    break;
+                }
+            }
+        }
+        if !excluded_ancestor {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `canonical_path` sits at `max_depth` for every covering target (meaning
+/// deeper child subkeys were not captured during collection).
+pub fn is_registry_path_at_max_depth(
+    canonical_path: &str,
+    targets: &[RegistryWatchTarget],
+) -> bool {
+    let mut covered = false;
+    for target in targets {
+        let Some(depth) = target.relative_depth(canonical_path) else {
+            continue;
+        };
+        if depth <= target.max_depth {
+            covered = true;
+            if depth < target.max_depth {
+                return false;
+            }
+        }
+    }
+    covered
+}
+
+/// Returns `true` when two snapshots share identical normalized watch targets and exclusions.
+pub fn registry_provenance_matches(
+    before_targets: &[RegistryWatchTarget],
+    before_excludes: &[String],
+    after_targets: &[RegistryWatchTarget],
+    after_excludes: &[String],
+) -> bool {
+    let norm_targets = |list: &[RegistryWatchTarget]| -> BTreeSet<(RegistryHive, String, usize)> {
+        list.iter()
+            .map(|t| (t.hive, t.subkey.to_ascii_lowercase(), t.max_depth))
+            .collect()
+    };
+    let norm_excludes = |list: &[String]| -> BTreeSet<String> {
+        list.iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+
+    norm_targets(before_targets) == norm_targets(after_targets)
+        && norm_excludes(before_excludes) == norm_excludes(after_excludes)
+}
+
+/// Deduplicates exact/case-colliding registry watch targets (retaining the deepest `max_depth`)
+/// and drops child targets strictly subsumed by an ancestor target's depth.
+pub fn deduplicate_registry_targets(targets: Vec<RegistryWatchTarget>) -> Vec<RegistryWatchTarget> {
+    let mut merged: Vec<RegistryWatchTarget> = Vec::with_capacity(targets.len());
+    for target in targets {
+        let key_lower = target.subkey.to_ascii_lowercase();
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|t| t.hive == target.hive && t.subkey.eq_ignore_ascii_case(&key_lower))
+        {
+            if target.max_depth > existing.max_depth {
+                existing.max_depth = target.max_depth;
+            }
+        } else {
+            merged.push(target);
+        }
+    }
+
+    let mut result = Vec::with_capacity(merged.len());
+    for (idx, candidate) in merged.iter().enumerate() {
+        let candidate_path = candidate.full_path();
+        let subsumed = merged.iter().enumerate().any(|(other_idx, other)| {
+            if other_idx == idx {
+                return false;
+            }
+            other.relative_depth(&candidate_path).is_some_and(|delta| {
+                delta > 0 && other.max_depth >= delta.saturating_add(candidate.max_depth)
+            })
+        });
+        if !subsumed {
+            result.push(candidate.clone());
+        }
+    }
+    result
 }
 
 /// Curated default Windows registry subtrees covering common installer footprints
@@ -216,7 +388,7 @@ impl CollectionConfig {
 pub fn default_registry_targets() -> Vec<RegistryWatchTarget> {
     use RegistryHive::{HkeyCurrentUser as HKCU, HkeyLocalMachine as HKLM};
 
-    vec![
+    deduplicate_registry_targets(vec![
         // Startup / Autoruns
         RegistryWatchTarget::new(HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", 1),
         RegistryWatchTarget::new(
@@ -234,10 +406,30 @@ pub fn default_registry_targets() -> Vec<RegistryWatchTarget> {
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
             1,
         ),
+        RegistryWatchTarget::new(
+            HKLM,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run",
+            1,
+        ),
         RegistryWatchTarget::new(HKCU, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", 1),
         RegistryWatchTarget::new(
             HKCU,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            1,
+        ),
+        RegistryWatchTarget::new(
+            HKCU,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+            1,
+        ),
+        RegistryWatchTarget::new(
+            HKCU,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
+            1,
+        ),
+        RegistryWatchTarget::new(
+            HKCU,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run",
             1,
         ),
         // Uninstall metadata
@@ -254,6 +446,11 @@ pub fn default_registry_targets() -> Vec<RegistryWatchTarget> {
         RegistryWatchTarget::new(
             HKCU,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            2,
+        ),
+        RegistryWatchTarget::new(
+            HKCU,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
             2,
         ),
         // App Paths (registered executables)
@@ -290,13 +487,14 @@ pub fn default_registry_targets() -> Vec<RegistryWatchTarget> {
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Browser Helper Objects",
             2,
         ),
-        // Top-level SOFTWARE vendor keys (depth 1 catches newly created vendor roots cleanly)
+        // Top-level SOFTWARE vendor keys (depth 1 catches newly created vendor roots cleanly;
+        // runtime traversal deduplicates overlapping WOW6432Node/Classes roots automatically)
         RegistryWatchTarget::new(HKLM, r"SOFTWARE", 1),
         RegistryWatchTarget::new(HKLM, r"SOFTWARE\WOW6432Node", 1),
         RegistryWatchTarget::new(HKCU, r"SOFTWARE", 1),
         // User-scoped file associations & URI protocols
         RegistryWatchTarget::new(HKCU, r"SOFTWARE\Classes", 1),
-    ]
+    ])
 }
 
 /// Default noisy Windows registry paths skipped during recursive walks.
@@ -311,4 +509,71 @@ pub fn default_registry_excludes() -> Vec<String> {
         r"\Explorer\UserAssist".to_string(),
         r"\Microsoft\Windows\CurrentVersion\CloudStore".to_string(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_targets_include_policies_and_hkcu_wow64_and_deduplicate_merges_overlaps() {
+        let targets = default_registry_targets();
+        let full_paths: Vec<String> = targets.iter().map(RegistryWatchTarget::full_path).collect();
+        assert!(full_paths.iter().any(|p| p == r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run"));
+        assert!(full_paths.iter().any(|p| p == r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run"));
+        assert!(
+            full_paths.iter().any(|p| p
+                == r"HKEY_CURRENT_USER\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+        );
+        assert!(full_paths.iter().any(|p| p
+            == r"HKEY_CURRENT_USER\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"));
+        assert!(full_paths.iter().any(|p| p == r"HKEY_CURRENT_USER\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"));
+
+        // Exact duplicates merge to max depth; ancestor target subsumes shallower child.
+        let deduped = deduplicate_registry_targets(vec![
+            RegistryWatchTarget::new(RegistryHive::HkeyLocalMachine, r"SOFTWARE", 2),
+            RegistryWatchTarget::new(RegistryHive::HkeyLocalMachine, r"SOFTWARE\WOW6432Node", 1),
+            RegistryWatchTarget::new(RegistryHive::HkeyCurrentUser, r"SOFTWARE\App", 2),
+            RegistryWatchTarget::new(RegistryHive::HkeyCurrentUser, r"software\app", 5),
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].full_path(), r"HKEY_LOCAL_MACHINE\SOFTWARE");
+        assert_eq!(deduped[0].max_depth, 2);
+        assert_eq!(deduped[1].full_path(), r"HKEY_CURRENT_USER\SOFTWARE\App");
+        assert_eq!(deduped[1].max_depth, 5);
+    }
+
+    #[test]
+    fn registry_path_coverage_and_max_depth_checks() {
+        let targets = vec![RegistryWatchTarget::new(
+            RegistryHive::HkeyLocalMachine,
+            r"SOFTWARE",
+            1,
+        )];
+        let excludes = vec![r"\Microsoft".to_string()];
+
+        assert!(is_registry_path_covered(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Acme",
+            &targets,
+            &excludes
+        ));
+        assert!(!is_registry_path_covered(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Acme\Deep",
+            &targets,
+            &excludes
+        ));
+        assert!(!is_registry_path_covered(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft",
+            &targets,
+            &excludes
+        ));
+        assert!(is_registry_path_at_max_depth(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Acme",
+            &targets
+        ));
+        assert!(!is_registry_path_at_max_depth(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE",
+            &targets
+        ));
+    }
 }

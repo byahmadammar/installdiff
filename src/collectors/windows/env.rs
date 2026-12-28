@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::collectors::windows::registry_api::{OpenKeyOutcome, OwnedRegKey, RegView};
+use crate::collectors::windows::registry_api::{
+    OpenKeyOutcome, OwnedRegKey, RegView, format_win32_reg_error,
+};
 use crate::config::Scope;
 use crate::model::{CollectionWarning, EntryScope, EnvSnapshot, EnvVar, RegValue, RegistryHive};
 
@@ -57,8 +59,16 @@ fn collect_scope_env(
         }
     };
 
-    let Ok(values) = key.enum_values() else {
-        return vars;
+    let values = match key.enum_values() {
+        Ok(v) => v,
+        Err(code) => {
+            warnings.push(CollectionWarning {
+                scope: Scope::Env,
+                target: full_path,
+                message: format_win32_reg_error(code, "enumerating environment variables"),
+            });
+            return vars;
+        }
     };
 
     for (name, val) in values {

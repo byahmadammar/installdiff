@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 
+use crate::config::registry_provenance_matches;
 use crate::diff::{EnvScopeDiff, RegistryValueChange, SnapshotDiff};
 use crate::model::{InstalledProgram, ScheduledTask, Snapshot, WindowsService};
 use crate::report::RenderOptions;
@@ -54,6 +55,23 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
         "  After    : {}",
         diff.after_metadata.captured_at.to_rfc3339()
     );
+    if !diff.before_metadata.registry_targets.is_empty()
+        && !diff.after_metadata.registry_targets.is_empty()
+        && !registry_provenance_matches(
+            &diff.before_metadata.registry_targets,
+            &diff.before_metadata.registry_excludes,
+            &diff.after_metadata.registry_targets,
+            &diff.after_metadata.registry_excludes,
+        )
+    {
+        let _ = writeln!(
+            out,
+            "  {}",
+            p.yellow(
+                "Note     : Registry watch targets/excludes differed; diff intersected mutually covered targets"
+            )
+        );
+    }
 
     // Summary block
     let s = &diff.summary;
@@ -169,6 +187,22 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
                     "      binary: {} -> {}",
                     item.before.binary_path.as_deref().unwrap_or("(none)"),
                     item.after.binary_path.as_deref().unwrap_or("(none)")
+                );
+            }
+            if item.before.service_dll != item.after.service_dll {
+                let _ = writeln!(
+                    out,
+                    "      ServiceDll: {} -> {}",
+                    item.before.service_dll.as_deref().unwrap_or("(none)"),
+                    item.after.service_dll.as_deref().unwrap_or("(none)")
+                );
+            }
+            if item.before.failure_command != item.after.failure_command {
+                let _ = writeln!(
+                    out,
+                    "      FailureCommand: {} -> {}",
+                    item.before.failure_command.as_deref().unwrap_or("(none)"),
+                    item.after.failure_command.as_deref().unwrap_or("(none)")
                 );
             }
             if item.before.account != item.after.account {
@@ -675,13 +709,25 @@ fn format_service_line(svc: &WindowsService) -> String {
         .as_deref()
         .map(|b| format!(" -> {b}"))
         .unwrap_or_default();
+    let dll = svc
+        .service_dll
+        .as_deref()
+        .map(|d| format!(" [ServiceDll: {d}]"))
+        .unwrap_or_default();
+    let fail = svc
+        .failure_command
+        .as_deref()
+        .map(|c| format!(" [FailureCommand: {c}]"))
+        .unwrap_or_default();
     format!(
-        "{}{} [{}, {}]{}",
+        "{}{} [{}, {}]{}{}{}",
         svc.name,
         display,
         svc.start_type.label(),
         svc.kind.label(),
-        bin
+        bin,
+        dll,
+        fail
     )
 }
 

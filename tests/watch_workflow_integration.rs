@@ -62,6 +62,8 @@ impl SystemCollector for SimulatedInstallerCollector {
                 name: "DemoUpdaterSvc".to_string(),
                 display_name: Some("Demo Updater".to_string()),
                 binary_path: Some(r"C:\Program Files\DemoApp\svc.exe".to_string()),
+                service_dll: None,
+                failure_command: None,
                 start_type: ServiceStartType::Auto,
                 kind: ServiceKind::Win32OwnProcess,
                 account: Some("LocalSystem".to_string()),
@@ -272,6 +274,8 @@ fn watch_executes_installer_captures_all_domains_and_writes_bundle() {
 
     let loaded_after = Snapshot::load_json(&out_dir.join("after.json")).unwrap();
     assert_eq!(loaded_after.programs.len(), 1);
+    assert_ne!(loaded_after.metadata.registry_targets.len(), 0);
+    assert_ne!(loaded_after.metadata.registry_excludes.len(), 0);
 
     let undo_text = fs::read_to_string(out_dir.join("undo.reg")).unwrap();
     assert!(undo_text.contains("[-HKEY_LOCAL_MACHINE\\SOFTWARE\\DemoApp]"));

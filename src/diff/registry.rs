@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{RegValue, RegistryKeySnapshot, RegistrySnapshot};
+use crate::config::{is_registry_path_covered, registry_provenance_matches};
+use crate::model::{RegValue, RegistryKeySnapshot, RegistrySnapshot, Snapshot};
 
 /// Individual value change inside an existing Windows Registry key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +111,45 @@ impl RegistryDiff {
 
 /// Computes a case-insensitive Windows registry diff while preserving original key/value casing.
 pub fn diff_registry(before: &RegistrySnapshot, after: &RegistrySnapshot) -> RegistryDiff {
+    diff_registry_internal(before, after, None)
+}
+
+/// Computes a registry diff while intersecting watched target/exclusion coverage whenever both
+/// snapshots carry non-empty registry target provenance that differs.
+pub fn diff_registry_for_snapshots(before: &Snapshot, after: &Snapshot) -> RegistryDiff {
+    let intersect_with = if !before.metadata.registry_targets.is_empty()
+        && !after.metadata.registry_targets.is_empty()
+        && !registry_provenance_matches(
+            &before.metadata.registry_targets,
+            &before.metadata.registry_excludes,
+            &after.metadata.registry_targets,
+            &after.metadata.registry_excludes,
+        ) {
+        Some((
+            before.metadata.registry_targets.as_slice(),
+            before.metadata.registry_excludes.as_slice(),
+            after.metadata.registry_targets.as_slice(),
+            after.metadata.registry_excludes.as_slice(),
+        ))
+    } else {
+        None
+    };
+
+    diff_registry_internal(&before.registry, &after.registry, intersect_with)
+}
+
+type TargetIntersection<'a> = Option<(
+    &'a [crate::config::RegistryWatchTarget],
+    &'a [String],
+    &'a [crate::config::RegistryWatchTarget],
+    &'a [String],
+)>;
+
+fn diff_registry_internal(
+    before: &RegistrySnapshot,
+    after: &RegistrySnapshot,
+    intersection: TargetIntersection<'_>,
+) -> RegistryDiff {
     let before_map: BTreeMap<String, &RegistryKeySnapshot> = before
         .keys
         .values()
@@ -127,7 +167,18 @@ pub fn diff_registry(before: &RegistrySnapshot, after: &RegistrySnapshot) -> Reg
     // `added_keys`, `modified_keys`, and `removed_keys` are emitted in sorted order directly.
     for (norm_path, after_key) in &after_map {
         match before_map.get(norm_path) {
-            None => diff.added_keys.push((*after_key).clone()),
+            None => {
+                let allowed = match intersection {
+                    Some((b_targets, b_excludes, a_targets, a_excludes)) => {
+                        is_registry_path_covered(&after_key.path, b_targets, b_excludes)
+                            && is_registry_path_covered(&after_key.path, a_targets, a_excludes)
+                    }
+                    None => true,
+                };
+                if allowed {
+                    diff.added_keys.push((*after_key).clone());
+                }
+            }
             Some(before_key) => {
                 let value_changes = diff_key_values(&before_key.values, &after_key.values);
                 if !value_changes.is_empty() {
@@ -142,7 +193,16 @@ pub fn diff_registry(before: &RegistrySnapshot, after: &RegistrySnapshot) -> Reg
 
     for (norm_path, before_key) in &before_map {
         if !after_map.contains_key(norm_path) {
-            diff.removed_keys.push((*before_key).clone());
+            let allowed = match intersection {
+                Some((b_targets, b_excludes, a_targets, a_excludes)) => {
+                    is_registry_path_covered(&before_key.path, b_targets, b_excludes)
+                        && is_registry_path_covered(&before_key.path, a_targets, a_excludes)
+                }
+                None => true,
+            };
+            if allowed {
+                diff.removed_keys.push((*before_key).clone());
+            }
         }
     }
 

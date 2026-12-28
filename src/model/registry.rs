@@ -295,16 +295,24 @@ pub fn encode_utf16le_nul(s: &str) -> Vec<u8> {
 }
 
 /// Encodes a `REG_MULTI_SZ` string list as UTF-16LE bytes with double NUL termination.
+/// Empty items are omitted because an empty string in `REG_MULTI_SZ` forms a double-NUL
+/// terminator that truncates all subsequent entries on Windows import.
 pub fn encode_multi_sz_utf16le(items: &[String]) -> Vec<u8> {
-    if items.is_empty() {
-        return vec![0, 0];
-    }
     let mut out = Vec::new();
+    let mut count = 0usize;
     for item in items {
-        for unit in item.encode_utf16() {
+        let units: Vec<u16> = item.encode_utf16().filter(|&u| u != 0).collect();
+        if units.is_empty() {
+            continue;
+        }
+        for unit in units {
             out.extend_from_slice(&unit.to_le_bytes());
         }
         out.extend_from_slice(&[0, 0]);
+        count += 1;
+    }
+    if count == 0 {
+        return vec![0, 0];
     }
     out.extend_from_slice(&[0, 0]);
     out

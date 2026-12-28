@@ -80,6 +80,16 @@ pub fn collect_snapshot(
     label: Option<String>,
 ) -> Result<Snapshot> {
     let mut snapshot = Snapshot::empty(config.scopes.clone(), label);
+    if config.has_scope(Scope::Registry) {
+        snapshot
+            .metadata
+            .registry_targets
+            .clone_from(&config.registry_targets);
+        snapshot
+            .metadata
+            .registry_excludes
+            .clone_from(&config.registry_excludes);
+    }
     let mut warnings = Vec::new();
 
     if config.has_scope(Scope::Programs) {

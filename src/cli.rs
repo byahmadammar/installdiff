@@ -7,9 +7,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::collectors::{collect_snapshot, live_collector};
-use crate::config::{CollectionConfig, FolderWatchTarget, RegistryWatchTarget, Scope};
+use crate::config::{
+    CollectionConfig, DEFAULT_MAX_REG_KEYS, DEFAULT_MAX_VALUE_BYTES, FolderWatchTarget,
+    RegistryWatchTarget, Scope, deduplicate_registry_targets,
+};
 use crate::diff::{DiffOptions, SnapshotDiff, compute_diff};
-use crate::model::Snapshot;
+use crate::model::{RegistryHive, Snapshot};
 use crate::reg_export::{RegEncoding, RegExportOptions, generate_undo_reg};
 use crate::report::{
     RenderOptions, ReportFormat, render_report, render_snapshot_summary, write_report_file,
@@ -108,6 +111,22 @@ pub struct CollectionArgs {
     #[arg(long = "reg-exclude")]
     pub reg_excludes: Vec<String>,
 
+    /// Include `HKLM\SYSTEM\CurrentControlSet\Services@2` in registry snapshot targets.
+    #[arg(long)]
+    pub include_services_reg: bool,
+
+    /// Include `HKLM\SOFTWARE\Classes@1` in registry snapshot targets.
+    #[arg(long)]
+    pub include_classes: bool,
+
+    /// Maximum total registry keys captured per snapshot (`0` = unlimited).
+    #[arg(long, default_value_t = DEFAULT_MAX_REG_KEYS)]
+    pub max_reg_keys: usize,
+
+    /// Maximum byte size per individual registry value (`0` = unlimited up to 16 MiB).
+    #[arg(long, default_value_t = DEFAULT_MAX_VALUE_BYTES)]
+    pub max_value_bytes: usize,
+
     /// Additional directory to monitor for top-level file/folder changes.
     #[arg(long = "dir")]
     pub extra_dirs: Vec<PathBuf>,
@@ -141,14 +160,31 @@ impl CollectionArgs {
         if self.only_custom_reg {
             config.registry_targets.clear();
         }
+        if self.include_services_reg {
+            config.registry_targets.push(RegistryWatchTarget::new(
+                RegistryHive::HkeyLocalMachine,
+                r"SYSTEM\CurrentControlSet\Services",
+                2,
+            ));
+        }
+        if self.include_classes {
+            config.registry_targets.push(RegistryWatchTarget::new(
+                RegistryHive::HkeyLocalMachine,
+                r"SOFTWARE\Classes",
+                1,
+            ));
+        }
         for raw_path in &self.reg_paths {
             let target = RegistryWatchTarget::parse(raw_path, self.reg_depth)?;
             config.registry_targets.push(target);
         }
+        config.registry_targets = deduplicate_registry_targets(config.registry_targets);
 
         config.registry_excludes.extend(self.reg_excludes.clone());
         config.hosts_path.clone_from(&self.hosts_path);
         config.include_system_components = self.include_system_components;
+        config.max_reg_keys = self.max_reg_keys;
+        config.max_value_bytes = self.max_value_bytes;
 
         for dir in &self.extra_dirs {
             let label = dir
@@ -591,5 +627,39 @@ mod tests {
         assert!(!cfg.has_scope(Scope::Hosts));
         assert_eq!(cfg.registry_targets.len(), 1);
         assert_eq!(cfg.registry_targets[0].max_depth, 6);
+    }
+
+    #[test]
+    fn parses_registry_cap_and_preset_flags() {
+        let cli = Cli::try_parse_from([
+            "installdiff",
+            "snapshot",
+            "-o",
+            "snap.json",
+            "--max-reg-keys",
+            "1234",
+            "--max-value-bytes",
+            "65536",
+            "--include-services-reg",
+            "--include-classes",
+            "--only-custom-reg",
+        ])
+        .unwrap();
+
+        let Commands::Snapshot(args) = cli.command else {
+            panic!("expected snapshot subcommand");
+        };
+        let cfg = args.collection.into_config().unwrap();
+        assert_eq!(cfg.max_reg_keys, 1234);
+        assert_eq!(cfg.max_value_bytes, 65536);
+        let paths: Vec<String> = cfg
+            .registry_targets
+            .iter()
+            .map(RegistryWatchTarget::full_path)
+            .collect();
+        assert!(
+            paths.contains(&r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services".to_string())
+        );
+        assert!(paths.contains(&r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes".to_string()));
     }
 }

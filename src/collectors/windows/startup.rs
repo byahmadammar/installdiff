@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::collectors::windows::registry_api::{OpenKeyOutcome, OwnedRegKey, RegView};
+use crate::collectors::windows::registry_api::{
+    OpenKeyOutcome, OwnedRegKey, RegView, format_win32_reg_error,
+};
 use crate::config::Scope;
 use crate::model::{CollectionWarning, EntryScope, RegistryHive, StartupEntry, StartupKind};
 
@@ -100,8 +102,16 @@ pub fn collect_startup_entries(warnings: &mut Vec<CollectionWarning>) -> Vec<Sta
             }
         };
 
-        let Ok(values) = key.enum_values() else {
-            continue;
+        let values = match key.enum_values() {
+            Ok(v) => v,
+            Err(code) => {
+                warnings.push(CollectionWarning {
+                    scope: Scope::Startup,
+                    target: canonical_loc.to_string(),
+                    message: format_win32_reg_error(code, "enumerating startup values"),
+                });
+                continue;
+            }
         };
 
         for (name, val) in values {
@@ -156,15 +166,29 @@ pub fn collect_startup_entries(warnings: &mut Vec<CollectionWarning>) -> Vec<Sta
             continue;
         }
         let loc_str = dir.to_string_lossy().into_owned();
-        let Ok(rd) = fs::read_dir(&dir) else {
-            warnings.push(CollectionWarning {
-                scope: Scope::Startup,
-                target: loc_str,
-                message: "unable to list startup folder".to_string(),
-            });
-            continue;
+        let rd = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                warnings.push(CollectionWarning {
+                    scope: Scope::Startup,
+                    target: loc_str,
+                    message: format!("unable to list startup folder: {err}"),
+                });
+                continue;
+            }
         };
-        for item in rd.flatten() {
+        for item_res in rd {
+            let item = match item_res {
+                Ok(i) => i,
+                Err(err) => {
+                    warnings.push(CollectionWarning {
+                        scope: Scope::Startup,
+                        target: loc_str.clone(),
+                        message: format!("error reading startup folder entry: {err}"),
+                    });
+                    continue;
+                }
+            };
             let name = item.file_name().to_string_lossy().into_owned();
             if name.eq_ignore_ascii_case("desktop.ini") {
                 continue;
