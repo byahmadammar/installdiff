@@ -76,13 +76,29 @@ pub fn collect_single_folder(
     warnings: &mut Vec<CollectionWarning>,
 ) -> FolderSnapshot {
     let root_str = target.path.to_string_lossy().into_owned();
-    if !target.path.exists() {
-        return FolderSnapshot {
-            label: target.label.clone(),
-            root_path: root_str,
-            exists: false,
-            entries: Vec::new(),
-        };
+    match fs::symlink_metadata(&target.path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return FolderSnapshot {
+                label: target.label.clone(),
+                root_path: root_str,
+                exists: false,
+                entries: Vec::new(),
+            };
+        }
+        Err(err) => {
+            warnings.push(CollectionWarning {
+                scope: Scope::Folders,
+                target: root_str.clone(),
+                message: format!("unable to inspect directory: {err}"),
+            });
+            return FolderSnapshot {
+                label: target.label.clone(),
+                root_path: root_str,
+                exists: false,
+                entries: Vec::new(),
+            };
+        }
+        Ok(_) => {}
     }
 
     let read_dir = match fs::read_dir(&target.path) {
@@ -137,7 +153,14 @@ pub fn collect_single_folder(
                 let modified = meta.modified().ok().map(DateTime::<Utc>::from);
                 (kind, size, modified)
             }
-            Err(_) => (FolderEntryKind::Other, None, None),
+            Err(err) => {
+                warnings.push(CollectionWarning {
+                    scope: Scope::Folders,
+                    target: entry.path().to_string_lossy().into_owned(),
+                    message: format!("unable to inspect directory entry: {err}"),
+                });
+                (FolderEntryKind::Other, None, None)
+            }
         };
 
         entries.push(FolderEntry {

@@ -68,47 +68,42 @@ impl RegistryDiff {
     /// Returns only the top-most added keys (omitting child keys whose parent key was also added),
     /// because deleting `[-Parent]` in a Windows `.reg` file recursively removes its entire subtree.
     pub fn top_level_added_keys(&self) -> Vec<&RegistryKeySnapshot> {
-        let mut sorted: Vec<&RegistryKeySnapshot> = self.added_keys.iter().collect();
-        sorted.sort_by(|a, b| {
-            path_depth(&a.path).cmp(&path_depth(&b.path)).then_with(|| {
-                a.path
-                    .to_ascii_lowercase()
-                    .cmp(&b.path.to_ascii_lowercase())
-            })
-        });
+        use std::collections::HashSet;
 
-        let mut kept: Vec<&RegistryKeySnapshot> = Vec::new();
-        let mut kept_prefixes: Vec<String> = Vec::new();
+        let mut indexed: Vec<(usize, String, &RegistryKeySnapshot)> = self
+            .added_keys
+            .iter()
+            .map(|k| (path_depth(&k.path), k.path.to_ascii_lowercase(), k))
+            .collect();
+        indexed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-        for key in sorted {
-            let lower = key.path.to_ascii_lowercase();
-            let covered_by_ancestor = kept_prefixes
-                .iter()
-                .any(|prefix| lower.starts_with(prefix.as_str()));
+        let mut kept: Vec<(String, &RegistryKeySnapshot)> = Vec::new();
+        let mut kept_paths: HashSet<String> = HashSet::new();
+
+        for (_, lower, key) in indexed {
+            let mut covered_by_ancestor = false;
+            if !kept_paths.is_empty() {
+                for (idx, b) in lower.bytes().enumerate() {
+                    if b == b'\\' && kept_paths.contains(&lower[..idx]) {
+                        covered_by_ancestor = true;
+                        break;
+                    }
+                }
+            }
             if !covered_by_ancestor {
-                kept_prefixes.push(format!("{lower}\\"));
-                kept.push(key);
+                kept_paths.insert(lower.clone());
+                kept.push((lower, key));
             }
         }
 
-        kept.sort_by(|a, b| {
-            a.path
-                .to_ascii_lowercase()
-                .cmp(&b.path.to_ascii_lowercase())
-        });
-        kept
+        kept.sort_by(|a, b| a.0.cmp(&b.0));
+        kept.into_iter().map(|(_, key)| key).collect()
     }
 
     /// Returns removed keys ordered parent-before-child so `.reg` restoration creates ancestors first.
     pub fn removed_keys_parent_first(&self) -> Vec<&RegistryKeySnapshot> {
         let mut sorted: Vec<&RegistryKeySnapshot> = self.removed_keys.iter().collect();
-        sorted.sort_by(|a, b| {
-            path_depth(&a.path).cmp(&path_depth(&b.path)).then_with(|| {
-                a.path
-                    .to_ascii_lowercase()
-                    .cmp(&b.path.to_ascii_lowercase())
-            })
-        });
+        sorted.sort_by_cached_key(|k| (path_depth(&k.path), k.path.to_ascii_lowercase()));
         sorted
     }
 }
@@ -128,6 +123,8 @@ pub fn diff_registry(before: &RegistrySnapshot, after: &RegistrySnapshot) -> Reg
 
     let mut diff = RegistryDiff::default();
 
+    // `after_map` and `before_map` are already ordered by lowercase canonical path, so
+    // `added_keys`, `modified_keys`, and `removed_keys` are emitted in sorted order directly.
     for (norm_path, after_key) in &after_map {
         match before_map.get(norm_path) {
             None => diff.added_keys.push((*after_key).clone()),
@@ -148,22 +145,6 @@ pub fn diff_registry(before: &RegistrySnapshot, after: &RegistrySnapshot) -> Reg
             diff.removed_keys.push((*before_key).clone());
         }
     }
-
-    diff.added_keys.sort_by(|a, b| {
-        a.path
-            .to_ascii_lowercase()
-            .cmp(&b.path.to_ascii_lowercase())
-    });
-    diff.removed_keys.sort_by(|a, b| {
-        a.path
-            .to_ascii_lowercase()
-            .cmp(&b.path.to_ascii_lowercase())
-    });
-    diff.modified_keys.sort_by(|a, b| {
-        a.path
-            .to_ascii_lowercase()
-            .cmp(&b.path.to_ascii_lowercase())
-    });
 
     diff
 }
@@ -210,14 +191,10 @@ fn diff_key_values(
         }
     }
 
-    changes.sort_by(|a, b| {
-        a.name()
-            .to_ascii_lowercase()
-            .cmp(&b.name().to_ascii_lowercase())
-    });
+    changes.sort_by_cached_key(|c| c.name().to_ascii_lowercase());
     changes
 }
 
 fn path_depth(path: &str) -> usize {
-    path.matches('\\').count()
+    path.bytes().filter(|&b| b == b'\\').count()
 }

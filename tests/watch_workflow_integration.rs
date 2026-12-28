@@ -240,6 +240,7 @@ fn watch_executes_installer_captures_all_domains_and_writes_bundle() {
         undo_reg_path: None,
         save_snapshots: true,
         no_save: false,
+        redact: false,
         wait_after_secs: 0,
         pause_after_exit: false,
     };
@@ -318,6 +319,7 @@ fn watch_still_captures_partial_changes_when_installer_exits_nonzero() {
         undo_reg_path: None,
         save_snapshots: false,
         no_save: true,
+        redact: false,
         wait_after_secs: 0,
         pause_after_exit: false,
     };
@@ -330,4 +332,233 @@ fn watch_still_captures_partial_changes_when_installer_exits_nonzero() {
     assert!(outcome.artifacts.out_dir.is_none());
     assert!(outcome.artifacts.undo_reg.is_none());
     assert!(outcome.artifacts.report.is_none());
+}
+
+#[test]
+fn watch_persists_before_snapshot_before_launching_installer_and_survives_after_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FailSecondCollector {
+        calls: AtomicUsize,
+    }
+
+    impl SystemCollector for FailSecondCollector {
+        fn collect_programs(
+            &self,
+            _config: &CollectionConfig,
+            _warnings: &mut Vec<CollectionWarning>,
+        ) -> installdiff::error::Result<Vec<InstalledProgram>> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Ok(Vec::new())
+            } else {
+                Err(installdiff::error::InstallDiffError::Collector {
+                    collector: "test".to_string(),
+                    message: "simulated after-snapshot failure".to_string(),
+                })
+            }
+        }
+
+        fn collect_services(
+            &self,
+            _config: &CollectionConfig,
+            _warnings: &mut Vec<CollectionWarning>,
+        ) -> installdiff::error::Result<Vec<WindowsService>> {
+            Ok(Vec::new())
+        }
+
+        fn collect_scheduled_tasks(
+            &self,
+            _config: &CollectionConfig,
+            _warnings: &mut Vec<CollectionWarning>,
+        ) -> installdiff::error::Result<Vec<ScheduledTask>> {
+            Ok(Vec::new())
+        }
+
+        fn collect_startup_entries(
+            &self,
+            _config: &CollectionConfig,
+            _warnings: &mut Vec<CollectionWarning>,
+        ) -> installdiff::error::Result<Vec<StartupEntry>> {
+            Ok(Vec::new())
+        }
+
+        fn collect_registry(
+            &self,
+            _config: &CollectionConfig,
+            _warnings: &mut Vec<CollectionWarning>,
+        ) -> installdiff::error::Result<RegistrySnapshot> {
+            Ok(RegistrySnapshot::default())
+        }
+
+        fn collect_env(
+            &self,
+            _config: &CollectionConfig,
+            _warnings: &mut Vec<CollectionWarning>,
+        ) -> installdiff::error::Result<EnvSnapshot> {
+            Ok(EnvSnapshot::default())
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("run_bundle");
+    let before_json = out_dir.join("before.json");
+    let saw_before_flag = tmp.path().join("installer_saw_before.flag");
+
+    // Installer checks that before.json ALREADY exists on disk while the installer runs!
+    #[cfg(unix)]
+    let script = format!(
+        "test -f '{}' && touch '{}'",
+        before_json.display(),
+        saw_before_flag.display()
+    );
+    #[cfg(windows)]
+    let script = format!(
+        "if exist \"{}\" echo ok > \"{}\"",
+        before_json.display(),
+        saw_before_flag.display()
+    );
+
+    let collector = FailSecondCollector {
+        calls: AtomicUsize::new(0),
+    };
+    let options = WatchOptions {
+        command: shell_command(tmp.path(), &script),
+        collection: CollectionConfig::default(),
+        diff_options: DiffOptions::default(),
+        reg_options: RegExportOptions::default(),
+        report_format: ReportFormat::Text,
+        render_options: RenderOptions::default(),
+        out_dir: Some(out_dir.clone()),
+        report_path: None,
+        undo_reg_path: None,
+        save_snapshots: true,
+        no_save: false,
+        redact: false,
+        wait_after_secs: 0,
+        pause_after_exit: false,
+    };
+
+    let err = run_watch(&collector, &options).expect_err("after-snapshot error should surface");
+    assert!(matches!(
+        err,
+        installdiff::error::InstallDiffError::Collector { .. }
+    ));
+    assert!(
+        saw_before_flag.is_file(),
+        "before.json must already be persisted on disk before installer launches"
+    );
+    assert!(
+        before_json.is_file(),
+        "before.json must remain safely on disk for manual recovery after failure"
+    );
+    let loaded = Snapshot::load_json(&before_json).expect("before.json must be valid JSON");
+    assert_eq!(loaded.metadata.label.as_deref(), Some("before"));
+}
+
+#[test]
+fn redact_scrubs_sensitive_env_vars_duplicated_env_registry_keys_paths_and_undo_comments() {
+    use installdiff::diff::compute_diff;
+    use installdiff::model::{
+        EntryScope, EnvVar, RegValue, RegistryKeySnapshot, ScheduledTask, Snapshot, TaskAction,
+    };
+    use installdiff::redact::{redact_diff, redact_snapshot};
+    use installdiff::reg_export::generate_undo_reg;
+
+    let tmp = TempDir::new().unwrap();
+    let mut before = Snapshot::default();
+    before.metadata.hostname = "SYNTH-DEV-BOX".to_string();
+
+    let mut after = before.clone();
+    after.env.user.insert(
+        "GITHUB_TOKEN".to_string(),
+        EnvVar {
+            name: "GITHUB_TOKEN".to_string(),
+            value: "ghp_synthetic1234567890abcdef".to_string(),
+            expandable: false,
+            scope: EntryScope::User,
+        },
+    );
+    after.env.user.insert(
+        "PATH".to_string(),
+        EnvVar {
+            name: "PATH".to_string(),
+            value: r"C:\Users\synthetic.dev\bin;C:\Tools".to_string(),
+            expandable: true,
+            scope: EntryScope::User,
+        },
+    );
+    // Duplicate secret under HKCU\Environment in registry scope
+    let mut env_key = RegistryKeySnapshot::new(r"HKEY_CURRENT_USER\Environment");
+    env_key.values.insert(
+        "GITHUB_TOKEN".to_string(),
+        RegValue::Sz("ghp_synthetic1234567890abcdef".to_string()),
+    );
+    env_key.values.insert(
+        "OPENAI_API_KEY".to_string(),
+        RegValue::ExpandSz("sk-proj-synthetic9876543210".to_string()),
+    );
+    after.registry.keys.insert(env_key.path.clone(), env_key);
+    after.scheduled_tasks.push(ScheduledTask {
+        path: r"\SyntheticTask".to_string(),
+        enabled: true,
+        author: Some(r"CORP\synthetic.dev".to_string()),
+        description: None,
+        user_id: Some(r"CORP\synthetic.dev".to_string()),
+        run_level: None,
+        triggers: vec![],
+        actions: vec![TaskAction::Exec {
+            command: r"C:\Users\synthetic.dev\updater.exe".to_string(),
+            arguments: Some("--token synth_task_tok_99".to_string()),
+            working_directory: Some(r"C:\Users\synthetic.dev".to_string()),
+        }],
+    });
+
+    let mut raw_diff = compute_diff(&before, &after, DiffOptions::default());
+    raw_diff.installer_command = Some(
+        r"setup.exe /S /PASSWORD=SynthPass99 --api-key=synth_cli_key_88 -D=C:\Users\synthetic.dev\App"
+            .to_string(),
+    );
+
+    // 1. undo.reg comment automatically sanitizes CLI secrets even when generated from raw_diff.
+    let undo = generate_undo_reg(
+        &raw_diff,
+        RegExportOptions {
+            encoding: RegEncoding::Utf8,
+            include_comments: true,
+        },
+    );
+    assert!(!undo.content.contains("SynthPass99"));
+    assert!(!undo.content.contains("synth_cli_key_88"));
+    assert!(undo.content.contains("/PASSWORD=<REDACTED>"));
+
+    // 2. Redacted snapshot and diff contain zero secret values, usernames, or hostname.
+    let red_snap = redact_snapshot(&after);
+    let snap_path = tmp.path().join("redacted-snap.json");
+    red_snap.save_json(&snap_path).unwrap();
+
+    let red_diff = redact_diff(&raw_diff);
+    let diff_path = tmp.path().join("redacted-diff.json");
+    red_diff.save_json(&diff_path).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [&snap_path, &diff_path] {
+            let mode = fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "saved JSON must be owner-only (0600)");
+        }
+    }
+
+    let snap_json = fs::read_to_string(&snap_path).unwrap();
+    let diff_json = fs::read_to_string(&diff_path).unwrap();
+    for blob in [&snap_json, &diff_json] {
+        assert!(!blob.contains("SYNTH-DEV-BOX"));
+        assert!(!blob.contains("synthetic.dev"));
+        assert!(!blob.contains("ghp_synthetic1234567890abcdef"));
+        assert!(!blob.contains("sk-proj-synthetic9876543210"));
+        assert!(!blob.contains("synth_task_tok_99"));
+    }
+    assert!(!diff_json.contains("SynthPass99"));
+    assert!(!diff_json.contains("synth_cli_key_88"));
 }

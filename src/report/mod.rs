@@ -2,11 +2,10 @@ pub mod markdown;
 pub mod style;
 pub mod text;
 
-use std::fs;
 use std::path::Path;
 
 use crate::diff::SnapshotDiff;
-use crate::error::{InstallDiffError, Result};
+use crate::error::Result;
 
 pub use text::render_snapshot_summary;
 
@@ -49,18 +48,7 @@ pub fn render_report(
     }
 }
 
-/// Writes a rendered report string to disk, creating parent directories if needed.
+/// Writes a rendered report string atomically to disk, creating parent directories if needed.
 pub fn write_report_file(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| InstallDiffError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    fs::write(path, content).map_err(|source| InstallDiffError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    crate::atomic_io::write_bytes_atomic(path, content.as_bytes())
 }

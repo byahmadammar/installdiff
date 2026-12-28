@@ -45,6 +45,14 @@ pub enum InstallDiffError {
     /// Windows API or system collector failure.
     #[error("collector error ({collector}): {message}")]
     Collector { collector: String, message: String },
+
+    /// Snapshot or diff file schema version is unsupported.
+    #[error("unsupported {kind} schema_version {found} (expected {expected})")]
+    UnsupportedSchemaVersion {
+        kind: &'static str,
+        found: u32,
+        expected: u32,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, InstallDiffError>;
