@@ -126,6 +126,10 @@ pub struct WindowsService {
     pub name: String,
     pub display_name: Option<String>,
     pub binary_path: Option<String>,
+    #[serde(default)]
+    pub service_dll: Option<String>,
+    #[serde(default)]
+    pub failure_command: Option<String>,
     pub start_type: ServiceStartType,
     pub kind: ServiceKind,
     pub account: Option<String>,
@@ -139,6 +143,8 @@ impl WindowsService {
     pub fn matches_for_diff(&self, other: &Self, include_runtime_state: bool) -> bool {
         let structural_eq = self.display_name == other.display_name
             && self.binary_path == other.binary_path
+            && self.service_dll == other.service_dll
+            && self.failure_command == other.failure_command
             && self.start_type == other.start_type
             && self.kind == other.kind
             && self.account == other.account

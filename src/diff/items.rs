@@ -72,34 +72,94 @@ where
     FKey: Fn(&T) -> String,
     FEq: Fn(&T, &T) -> bool,
 {
-    let before_map: BTreeMap<String, &T> = before
-        .iter()
-        .map(|item| (key_fn(item).to_ascii_lowercase(), item))
+    let mut before_groups: BTreeMap<String, Vec<(String, &T)>> = BTreeMap::new();
+    for item in before {
+        let raw_key = key_fn(item);
+        before_groups
+            .entry(raw_key.to_ascii_lowercase())
+            .or_default()
+            .push((raw_key, item));
+    }
+
+    let mut after_groups: BTreeMap<String, Vec<(String, &T)>> = BTreeMap::new();
+    for item in after {
+        let raw_key = key_fn(item);
+        after_groups
+            .entry(raw_key.to_ascii_lowercase())
+            .or_default()
+            .push((raw_key, item));
+    }
+
+    let mut all_keys: Vec<String> = before_groups
+        .keys()
+        .chain(after_groups.keys())
+        .cloned()
         .collect();
-    let after_map: BTreeMap<String, &T> = after
-        .iter()
-        .map(|item| (key_fn(item).to_ascii_lowercase(), item))
-        .collect();
+    all_keys.sort();
+    all_keys.dedup();
 
     let mut diff = CollectionDiff::default();
 
-    for (norm_key, after_item) in &after_map {
-        match before_map.get(norm_key) {
-            None => diff.added.push((*after_item).clone()),
-            Some(before_item) => {
-                if !eq_fn(before_item, after_item) {
-                    diff.modified.push(ModifiedItem {
-                        before: (*before_item).clone(),
-                        after: (*after_item).clone(),
-                    });
+    for norm_key in all_keys {
+        let b_list = before_groups.get(&norm_key).map_or(&[][..], Vec::as_slice);
+        let a_list = after_groups.get(&norm_key).map_or(&[][..], Vec::as_slice);
+
+        let mut b_used = vec![false; b_list.len()];
+        let mut a_used = vec![false; a_list.len()];
+
+        // Pair exact-cased keys first.
+        for (bi, (b_raw, b_item)) in b_list.iter().enumerate() {
+            for (ai, (a_raw, a_item)) in a_list.iter().enumerate() {
+                if !a_used[ai] && b_raw == a_raw {
+                    b_used[bi] = true;
+                    a_used[ai] = true;
+                    if !eq_fn(b_item, a_item) {
+                        diff.modified.push(ModifiedItem {
+                            before: (*b_item).clone(),
+                            after: (*a_item).clone(),
+                        });
+                    }
+                    break;
                 }
             }
         }
-    }
 
-    for (norm_key, before_item) in &before_map {
-        if !after_map.contains_key(norm_key) {
-            diff.removed.push((*before_item).clone());
+        // Pair any remaining case-variant entries within the group.
+        let mut b_rem = b_list
+            .iter()
+            .enumerate()
+            .filter(|(bi, _)| !b_used[*bi])
+            .map(|(bi, _)| bi)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let mut a_rem = a_list
+            .iter()
+            .enumerate()
+            .filter(|(ai, _)| !a_used[*ai])
+            .map(|(ai, _)| ai)
+            .collect::<Vec<_>>()
+            .into_iter();
+
+        while let (Some(bi), Some(ai)) = (b_rem.next(), a_rem.next()) {
+            b_used[bi] = true;
+            a_used[ai] = true;
+            if !eq_fn(b_list[bi].1, a_list[ai].1) {
+                diff.modified.push(ModifiedItem {
+                    before: b_list[bi].1.clone(),
+                    after: a_list[ai].1.clone(),
+                });
+            }
+        }
+
+        for (ai, (_, a_item)) in a_list.iter().enumerate() {
+            if !a_used[ai] {
+                diff.added.push((*a_item).clone());
+            }
+        }
+        for (bi, (_, b_item)) in b_list.iter().enumerate() {
+            if !b_used[bi] {
+                diff.removed.push((*b_item).clone());
+            }
         }
     }
 
@@ -191,4 +251,57 @@ pub fn diff_folders(
     }
 
     diffs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{EntryScope, StartupKind};
+
+    #[test]
+    fn diff_keyed_preserves_case_colliding_entries_without_overwrite() {
+        let before = vec![
+            StartupEntry {
+                id: "Run::App".to_string(),
+                name: "App".to_string(),
+                command: "one.exe".to_string(),
+                location: "Run".to_string(),
+                kind: StartupKind::RegistryRun,
+                scope: EntryScope::User,
+            },
+            StartupEntry {
+                id: "Run::app".to_string(),
+                name: "app".to_string(),
+                command: "two.exe".to_string(),
+                location: "Run".to_string(),
+                kind: StartupKind::RegistryRun,
+                scope: EntryScope::User,
+            },
+        ];
+        let after = vec![
+            StartupEntry {
+                id: "Run::App".to_string(),
+                name: "App".to_string(),
+                command: "one.exe".to_string(),
+                location: "Run".to_string(),
+                kind: StartupKind::RegistryRun,
+                scope: EntryScope::User,
+            },
+            StartupEntry {
+                id: "Run::app".to_string(),
+                name: "app".to_string(),
+                command: "two-updated.exe".to_string(),
+                location: "Run".to_string(),
+                kind: StartupKind::RegistryRun,
+                scope: EntryScope::User,
+            },
+        ];
+
+        let diff = diff_startup(&before, &after);
+        assert_eq!(diff.added.len(), 0);
+        assert_eq!(diff.removed.len(), 0);
+        assert_eq!(diff.modified.len(), 1);
+        assert_eq!(diff.modified[0].before.command, "two.exe");
+        assert_eq!(diff.modified[0].after.command, "two-updated.exe");
+    }
 }

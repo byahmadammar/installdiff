@@ -185,6 +185,12 @@ fn redact_service(s: &mut WindowsService) {
     if let Some(ref mut bin) = s.binary_path {
         *bin = redact_text(bin);
     }
+    if let Some(ref mut dll) = s.service_dll {
+        *dll = redact_text(dll);
+    }
+    if let Some(ref mut fail_cmd) = s.failure_command {
+        *fail_cmd = redact_text(fail_cmd);
+    }
     if let Some(ref mut acct) = s.account {
         *acct = redact_principal(acct);
     }
@@ -403,8 +409,7 @@ fn redact_user_profile_paths(input: &str) -> String {
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
-            && input[i + 3..].len() >= 6
-            && input[i + 3..i + 8].eq_ignore_ascii_case("users")
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
             && (bytes[i + 8] == b'\\' || bytes[i + 8] == b'/')
         {
             let prefix_end = i + 9;
@@ -665,5 +670,23 @@ mod tests {
         assert!(scrubbed.contains("--token <REDACTED>"));
         assert!(scrubbed.contains("/KEY=<REDACTED>"));
         assert!(scrubbed.contains(r"C:\Users\<REDACTED>\App"));
+    }
+
+    #[test]
+    fn redacts_user_paths_and_survives_multibyte_utf8_windows_paths() {
+        for input in [
+            r"C:\مجلد\app.exe",
+            r"C:\日本語\app.exe",
+            r"D:/éééé/tool.exe",
+            r"C:\Users\أحمد\AppData\Local\Demo\demo.exe",
+            r"C:\Users\Public\app.exe",
+        ] {
+            let out = redact_text(input);
+            if input.contains(r"Users\أحمد") {
+                assert_eq!(out, r"C:\Users\<REDACTED>\AppData\Local\Demo\demo.exe");
+            } else {
+                assert_eq!(out, input);
+            }
+        }
     }
 }

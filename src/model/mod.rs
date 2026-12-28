@@ -14,7 +14,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Scope;
+use crate::config::{RegistryWatchTarget, Scope};
 use crate::error::{InstallDiffError, Result};
 
 pub use env::{EnvSnapshot, EnvVar, normalize_path_entry, parse_path_entries};
@@ -50,6 +50,12 @@ pub struct SnapshotMetadata {
     pub installdiff_version: String,
     pub scopes: BTreeSet<Scope>,
     pub label: Option<String>,
+    /// Registry watch targets active when this snapshot was captured (empty on legacy pre-provenance snapshots).
+    #[serde(default)]
+    pub registry_targets: Vec<RegistryWatchTarget>,
+    /// Registry exclusion patterns active when this snapshot was captured.
+    #[serde(default)]
+    pub registry_excludes: Vec<String>,
 }
 
 impl Default for SnapshotMetadata {
@@ -62,6 +68,8 @@ impl Default for SnapshotMetadata {
             installdiff_version: env!("CARGO_PKG_VERSION").to_string(),
             scopes: Scope::all().iter().copied().collect(),
             label: None,
+            registry_targets: Vec::new(),
+            registry_excludes: Vec::new(),
         }
     }
 }

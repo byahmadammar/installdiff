@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::collectors::windows::registry_api::{OpenKeyOutcome, OwnedRegKey, RegView};
+use crate::collectors::windows::registry_api::{
+    OpenKeyOutcome, OwnedRegKey, RegView, format_win32_reg_error,
+};
 use crate::config::{CollectionConfig, Scope};
 use crate::model::{CollectionWarning, InstalledProgram, ProgramScope, RegValue, RegistryHive};
 
@@ -81,22 +83,51 @@ pub fn collect_installed_programs(
         };
 
         for entry_name in subkeys {
-            let OpenKeyOutcome::Opened(entry_key) = uninstall_key.open_subkey(&entry_name, view)
-            else {
-                continue;
+            let entry_path = format!("{canonical_base}\\{entry_name}");
+            let entry_key = match uninstall_key.open_subkey(&entry_name, view) {
+                OpenKeyOutcome::Opened(k) => k,
+                OpenKeyOutcome::NotFound => continue,
+                OpenKeyOutcome::AccessDenied => {
+                    warnings.push(CollectionWarning {
+                        scope: Scope::Programs,
+                        target: entry_path,
+                        message: "access denied opening Uninstall entry".to_string(),
+                    });
+                    continue;
+                }
+                OpenKeyOutcome::OtherError(code) => {
+                    warnings.push(CollectionWarning {
+                        scope: Scope::Programs,
+                        target: entry_path,
+                        message: format!("Win32 error {code} opening Uninstall entry"),
+                    });
+                    continue;
+                }
             };
 
-            let Ok(values) = entry_key.enum_values() else {
-                continue;
+            let values = match entry_key.enum_values() {
+                Ok(v) => v,
+                Err(code) => {
+                    warnings.push(CollectionWarning {
+                        scope: Scope::Programs,
+                        target: entry_path,
+                        message: format_win32_reg_error(code, "enumerating Uninstall entry values"),
+                    });
+                    continue;
+                }
             };
 
             let display_name = get_string(&values, "DisplayName");
             let uninstall_string = get_string(&values, "UninstallString");
             let quiet_uninstall_string = get_string(&values, "QuietUninstallString");
 
-            // Skip empty placeholder keys that have neither DisplayName nor UninstallString.
-            let Some(name) = display_name.filter(|s| !s.trim().is_empty()) else {
-                continue;
+            // Skip empty placeholder keys that have neither DisplayName nor UninstallString/QuietUninstallString.
+            let name = match display_name.filter(|s| !s.trim().is_empty()) {
+                Some(n) => n,
+                None if uninstall_string.is_some() || quiet_uninstall_string.is_some() => {
+                    entry_name.clone()
+                }
+                None => continue,
             };
 
             let system_component = get_dword(&values, "SystemComponent") == Some(1);

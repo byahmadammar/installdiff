@@ -111,7 +111,7 @@ pub fn compute_diff(before: &Snapshot, after: &Snapshot, options: DiffOptions) -
     );
     let scheduled_tasks = items::diff_tasks(&before.scheduled_tasks, &after.scheduled_tasks);
     let startup_entries = items::diff_startup(&before.startup_entries, &after.startup_entries);
-    let registry = registry::diff_registry(&before.registry, &after.registry);
+    let registry = registry::diff_registry_for_snapshots(before, after);
     let env = env::diff_env(&before.env, &after.env);
 
     // Do not fabricate false "hosts deleted / all mappings removed" diffs when either snapshot
