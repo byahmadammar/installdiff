@@ -5,12 +5,12 @@
 </p>
 
 <p align="center">
-  <strong>Snapshot Windows system state before and after any installer — generate clean diff reports and lossless undo <code>.reg</code> rollback scripts.</strong><br/>
-  <strong>التقط حالة نظام Windows قبل وبعد أي ملف تثبيت — واحصل على تقرير فروقات واضح وملف تراجع <code>.reg</code> جاهز للاستعادة.</strong>
+  <strong>Snapshot Windows system state before and after any installer — render Aegis Native terminal, Markdown, and offline Zero-JS HTML diff reports, and export lossless undo <code>.reg</code> rollback scripts.</strong><br/>
+  <strong>التقط حالة نظام Windows قبل وبعد أي ملف تثبيت — واحصل على تقارير فروقات واضحة في الطرفية أو Markdown أو HTML بدون JavaScript، مع ملف تراجع <code>.reg</code> جاهز للاستعادة.</strong>
 </p>
 
 <p align="center">
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.85%2B-DEA584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.86%2B-DEA584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.86+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="License: MIT" /></a>
   <a href="https://github.com/byahmadammar/installdiff/actions"><img src="https://img.shields.io/github/actions/workflow/status/byahmadammar/installdiff/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <a href="#installation--building"><img src="https://img.shields.io/badge/Windows-x64_Native-0EA5E9?style=for-the-badge" alt="Windows x64 Native" /></a>
@@ -25,7 +25,34 @@
 
 ## Why InstallDiff?
 
-Windows installers frequently scatter changes across Uninstall entries, background services, scheduled tasks, startup hooks, registry subtrees, persistent `PATH`/environment variables, the `hosts` file, and `Program Files`/`AppData` folders. **InstallDiff** gives developers, system administrators, and security reviewers a crisp before/after audit trail and a ready-to-review registry rollback script in a single command.
+Windows installers frequently scatter changes across Uninstall entries, background services, scheduled tasks, startup hooks, registry subtrees, persistent `PATH`/environment variables, the `hosts` file, and `Program Files`/`AppData` folders. **InstallDiff** gives developers, system administrators, and security reviewers a crisp before/after audit trail — rendered as an aligned terminal report, structured GitHub-Flavored Markdown, machine-readable JSON, or a standalone Zero-JavaScript HTML audit page — plus a ready-to-review registry rollback script in a single command.
+
+---
+
+## Report Showcase (`text` · `html` · `markdown` · `json`)
+
+### Aegis Native Terminal Report (`--format text`)
+
+Aligned `Added / Modified / Removed / Total` tabular domain summary, hairline section dividers, and restrained semantic accents that automatically drop ANSI sequences when piped, redirected, or invoked with `--no-color`, `NO_COLOR`, or `TERM=dumb`:
+
+<p align="center">
+  <img src="docs/screenshots/installdiff-cli.png" alt="InstallDiff Aegis Native Terminal Report" width="760" />
+</p>
+
+### Offline Zero-JS Strict-CSP HTML Report (`--format html`)
+
+Self-contained single-file audit report with a pure-CSS **Auto / Light / Dark** theme switcher, pure-CSS **All / Added / Modified / Removed** change filters and domain jump links, tabular numerals, clean `@media print` stylesheet, zero external CDNs or network fonts, zero `<script>` tags, and an embedded strict Content Security Policy (`default-src 'none'; style-src 'unsafe-inline'; img-src data:;`):
+
+<table>
+  <tr>
+    <th width="50%">Aegis Native Light</th>
+    <th width="50%">Aegis Native Dark</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/installdiff-html-light.png" alt="InstallDiff Zero-JS HTML Report (Light)" width="100%" /></td>
+    <td><img src="docs/screenshots/installdiff-html-dark.png" alt="InstallDiff Zero-JS HTML Report (Dark)" width="100%" /></td>
+  </tr>
+</table>
 
 ---
 
@@ -34,7 +61,7 @@ Windows installers frequently scatter changes across Uninstall entries, backgrou
 | # | Scope (`--only`/`--skip`) | Windows Sources Inspected | Noise Controls |
 | - | --- | --- | --- |
 | 1 | `programs` | `HKLM`/`HKCU` 64-bit & 32-bit (`WOW6432Node`) `Uninstall` keys | Skips empty placeholder keys and `SystemComponent=1` (opt-in via `--include-system-components`) |
-| 2 | `services` | `HKLM\SYSTEM\CurrentControlSet\Services` + live Win32 SCM status enrichment | Diffs structural config (`ImagePath`, `Start`, `Type`, `ObjectName`, `Description`); ignores transient `Running`/`Stopped` ticks by default (`--include-service-state` to include) |
+| 2 | `services` | `HKLM\SYSTEM\CurrentControlSet\Services` + live Win32 SCM status enrichment | Diffs structural config (`ImagePath`, `Start`, `Type`, `ObjectName`, `Description`, `ServiceDll`, `FailureCommand`); ignores transient `Running`/`Stopped` ticks by default (`--include-service-state` to include) |
 | 3 | `tasks` | Locale-independent `schtasks.exe /Query /XML ONE` with `%SystemRoot%\System32\Tasks` XML fallback | Parses triggers, principals, run level, enabled state, `Exec` and `ComHandler` actions across any Windows display language |
 | 4 | `startup` | `Run`, `RunOnce`, and `Policies\Explorer\Run` (`HKLM`/`HKCU` 64/32) + User & Common Startup folders | Ignores `desktop.ini` |
 | 5 | `registry` | Curated high-signal subtrees across `HKLM` & `HKCU` + unlimited custom `--reg-path HIVE\Subkey[@DEPTH]` across `HKLM`, `HKCU`, `HKCR`, `HKU`, `HKCC` | Bounded recursion depth; skips noisy OS caches (`MuiCache`, `BagMRU`, `UserAssist`, `RecentDocs`, `CloudStore`) |
@@ -46,47 +73,58 @@ Windows installers frequently scatter changes across Uninstall entries, backgrou
 
 ## Installation & Building
 
-### Build natively on Windows (MSVC or GNU)
+### Install via Scoop (Windows — Recommended)
 
-Requires Rust 1.85+ (Edition 2024):
+```powershell
+scoop bucket add byahmadammar https://github.com/byahmadammar/scoop-bucket
+scoop install byahmadammar/installdiff
+```
+
+### Prebuilt GitHub Releases
+
+Download signed-provenance Windows (`x86_64-pc-windows-msvc.zip`) or Linux (`x86_64-unknown-linux-gnu.tar.gz`) archives — complete with `.sha256` sidecars, `SHA256SUMS.txt`, CycloneDX 1.5 SBOM, and GitHub SLSA Build Provenance attestations — from [GitHub Releases](https://github.com/byahmadammar/installdiff/releases).
+
+### Build natively from source (Rust 1.86+, Edition 2024)
 
 ```powershell
 git clone https://github.com/byahmadammar/installdiff.git
 cd installdiff
-cargo build --release
+cargo build --release --locked
 # Binary is at: target\release\installdiff.exe
 ```
 
 Or install directly onto your `PATH`:
 
 ```powershell
-cargo install --path .
+cargo install --path . --locked
 ```
 
 ### Cross-check / build for Windows from Linux or macOS
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
-cargo check --target x86_64-pc-windows-gnu
+cargo check --target x86_64-pc-windows-gnu --locked
 ```
 
-> **Note:** Live system snapshotting (`watch`, `snapshot`) runs natively on Windows. Offline analysis commands (`diff`, `export-undo`, `inspect`) run on **Windows, Linux, and macOS**, so you can capture snapshots on a Windows VM and analyze or export `.reg` rollback scripts on any machine.
+> **Note:** Live system snapshotting (`watch`, `snapshot`) runs natively on Windows. Offline analysis commands (`diff`, `export-undo` / `export-reg`, `inspect`) run on **Windows, Linux, and macOS**, so you can capture snapshots inside a Windows VM or Sandbox and analyze reports or export `.reg` rollback scripts on any workstation.
 
 ---
 
 ## Quick Start
 
+> **Unified Output Shorthand (`-o` / `--out`):** Every artifact-producing subcommand accepts `-o` and `--out` (`watch` for `--out-dir`, `snapshot` for `--output`, `diff` for `--report`, and `export-undo` / `export-reg` for `--output`). `--no-save` on `watch` strictly conflicts with `-o`/`--out`/`--out-dir`, `--report`, and `--undo-reg` so accidental flag combinations fail fast instead of silently discarding paths.
+
 ### 1. Watch an installer end-to-end (`watch -- <installer>`)
 
 ```powershell
-# Basic run: prints diff report to stdout AND writes a timestamped bundle under .\installdiff-runs\
+# Basic run: prints Aegis Native diff report to stdout AND writes a timestamped bundle under .\installdiff-runs\
 # containing before.json, after.json, diff.json, report.txt, and undo.reg
 installdiff watch -- .\MyAppSetup.exe /S
 ```
 
 ```powershell
-# MSI installer with explicit output directory and Markdown report
-installdiff watch --format markdown --out-dir .\audit-myapp -- msiexec.exe /i .\MyApp.msi /qn
+# MSI installer with explicit output directory (-o / --out / --out-dir) and Zero-JS HTML report
+installdiff watch --format html -o .\audit-myapp -- msiexec.exe /i .\MyApp.msi /qn
 ```
 
 ```powershell
@@ -96,12 +134,13 @@ installdiff watch --pause --undo-reg .\rollback.reg --report .\report.md --forma
 ```
 
 ```powershell
-# Add custom registry subtrees (with optional @DEPTH) and extra folders
+# Add custom registry subtrees (with optional @DEPTH), extra folders, and redacted artifacts
 installdiff watch `
   --reg-path "HKCU\SOFTWARE\MyVendor@6" `
   --reg-path "HKLM\SOFTWARE\MyVendor@6" `
   --dir "C:\Tools" `
-  --out-dir .\audit-custom `
+  --redact `
+  --out .\audit-custom `
   -- .\Setup.exe
 ```
 
@@ -119,21 +158,23 @@ installdiff snapshot -o before.json --label "clean-vm"
 # 2. Run installer manually (reboot if needed)
 
 # 3. Capture AFTER snapshot
-installdiff snapshot -o after.json --label "after-myapp"
+installdiff snapshot --out after.json --label "after-myapp"
 
-# 4. Diff snapshots, save Markdown report, and export undo .reg
-installdiff diff before.json after.json --format markdown --report report.md --undo-reg undo.reg
+# 4. Diff snapshots, save Zero-JS HTML or GFM Markdown report (-o / --out / --report), and export undo .reg
+installdiff diff before.json after.json --format html -o report.html --undo-reg undo.reg
+installdiff diff before.json after.json --format markdown --out report.md --redact
 ```
 
-### 3. Standalone undo `.reg` export & snapshot inspection
+### 3. Standalone undo `.reg` export (`export-undo` / `export-reg`) & redacted snapshot inspection
 
 ```powershell
-# Export undo .reg from two snapshots or a previously saved diff.json
+# Export undo .reg from two snapshots or a saved diff.json (`export-reg` is a built-in alias for `export-undo`)
 installdiff export-undo --before before.json --after after.json -o undo.reg
-installdiff export-undo --diff diff.json -o undo_utf8.reg --reg-encoding utf8 --no-comments
+installdiff export-reg --diff diff.json --out undo_utf8.reg --reg-encoding utf8 --no-comments
 
-# Inspect summary counts of any saved snapshot
+# Inspect summary counts of any saved snapshot (pass --redact to scrub hostnames & user profile paths)
 installdiff inspect before.json
+installdiff inspect before.json --redact --no-color
 ```
 
 ---
@@ -143,48 +184,35 @@ installdiff inspect before.json
 ### Diff Report (`text` format)
 
 ```text
-============================================================
-  InstallDiff Report
-============================================================
-  Command  : .\AcmeSetup.exe /S
-  Exit Code: 0 (success)
-  Duration : 4.82s
-  Host     : WORKSTATION-01 (windows/x86_64)
+InstallDiff Report  v1.1.0
+────────────────────────────────────────────────────────────────────────────
+  Host     : WIN11-LAB-04 (windows/x86_64)
+  Before   : 2026-12-29T14:58:12+00:00
+  After    : 2026-12-29T14:58:18+00:00
 
-Summary
-  Installed Programs : 1
-  Windows Services   : 1
-  Scheduled Tasks    : 1
-  Startup Entries    : 1
-  Registry           : +2 keys, -0 keys, ~2 value changes
-  Environment / PATH : 2
-  Hosts File         : 1
-  Top-Level Folders  : 1
-  Total Changes      : 11
+SUMMARY
+────────────────────────────────────────────────────────────────────────────
+  Domain                      Added   Modified   Removed     Total
+  ────────────────────────────────────────────────────────────────
+  Installed Programs              1          1         1         3
+  Windows Services                1          1         0         2
+  Scheduled Tasks                 1          1         0         2
+  Startup Entries                 1          1         0         2
+  Registry (keys/vals)            1          3         1         5
+  Environment & PATH              2          1         1         4
+  Hosts File                      1          1         0         2
+  Top-Level Folders               1          0         1         2
+  ────────────────────────────────────────────────────────────────
+  Total Changes                   9          9         4        22
 
---- Installed Programs (1) ---
-  [+] Acme Suite (3.4.5) — Acme Corp [HKLM64] @ C:\Program Files\Acme Suite
-
---- Windows Services (1) ---
-  [+] AcmeTelemetrySvc (Acme Telemetry) [Automatic, Win32OwnProcess] -> C:\Program Files\Acme Suite\telemetry.exe
-
---- Scheduled Tasks (1) ---
-  [+] \Acme\DailyUpdate (enabled) triggers=[CalendarTrigger] -> C:\Program Files\Acme Suite\updater.exe --silent
-
---- Environment & PATH (2) ---
-  Machine Environment:
-    PATH:
-      [+] C:\Program Files\Acme Suite\bin
-  User Environment:
-    [+] ACME_HOME = C:\Program Files\Acme Suite
-
---- Hosts File (1) ---
-  Path: C:\Windows\System32\drivers\etc\hosts
-  [+] telemetry.acme.local -> 0.0.0.0
-
---- Top-Level Folders (1) ---
-  Program Files (C:\Program Files)
-      [+] Acme Suite [dir]
+INSTALLED PROGRAMS  (3)
+────────────────────────────────────────────────────────────────────────────
+  +  Acme Suite (3.8.2)  Acme Corp · HKLM64
+     path       C:\Program Files\Acme Suite
+  -  Legacy Tool (1.4.0)  OldSoft LLC · HKLM64
+     path       C:\Program Files\LegacyTool
+  ~  Shared Runtime  HKLM64
+     version    2.0.1 -> 2.4.0
 ```
 
 ### Exported Undo `.reg` (`Windows Registry Editor Version 5.00`)
@@ -192,7 +220,7 @@ Summary
 ```reg
 Windows Registry Editor Version 5.00
 
-; Generated by InstallDiff v1.0.0
+; Generated by InstallDiff v1.1.0
 ; Installer command: .\AcmeSetup.exe /S
 ; WARNING: Review this file carefully before importing with regedit.exe or `reg import`.
 ; Undo summary: 1 key(s) to delete, 0 key(s) to recreate, 1 value(s) to delete, 1 value(s) to restore
@@ -206,38 +234,37 @@ Windows Registry Editor Version 5.00
 "Mode"=dword:00000001
 ```
 
-#### Undo `.reg` Design Guarantees
-- **Standard Windows v5.00 format**: CRLF line endings (`\r\n`) and `UTF-16LE` with BOM (`FF FE`) by default so non-ASCII paths and values (Arabic, CJK, accented characters) import cleanly in `regedit.exe` and `reg import`. Use `--reg-encoding utf8` if you want plain UTF-8 output for CI/text inspection.
-- **Lossless type fidelity**: Handles `REG_SZ` (including `hex(1):` fallback for multiline strings), `REG_EXPAND_SZ` (`hex(2):`), `REG_MULTI_SZ` (`hex(7):`), `REG_DWORD` (`dword:`), `REG_QWORD` (`hex(b):`), `REG_BINARY` (`hex:`), `REG_DWORD_BIG_ENDIAN` (`hex(5):`), default `@=` values, and arbitrary `REG_*` types with `regedit`-compatible 80-column `,\` line continuations.
+#### Undo `.reg` Design & Safety Guarantees
+- **Standard Windows v5.00 format**: CRLF line endings (`\r\n`) and `UTF-16LE` with BOM (`FF FE`) by default so non-ASCII paths and values (Arabic, CJK, accented characters) import cleanly in `regedit.exe` and `reg import`. Use `--reg-encoding utf8` for plain UTF-8 output in CI/text inspection.
+- **Lossless type fidelity**: Handles `REG_SZ` (including automatic lossless `hex(1):` fallback for multiline or control-bearing strings), `REG_EXPAND_SZ` (`hex(2):`), `REG_MULTI_SZ` (`hex(7):`), `REG_DWORD` (`dword:`), `REG_QWORD` (`hex(b):`), `REG_BINARY` (`hex:`), `REG_DWORD_BIG_ENDIAN` (`hex(5):`), default `@=` values, and arbitrary `REG_*` types with `regedit`-compatible 80-column `,\` line continuations.
+- **Protected Windows system-key guard**: Fail-closed path normalization (stripping invisible/BiDi format characters, collapsing slashes, and normalizing `HKLM`/`HKCU`/`HKCR`/`HKU`/`HKCC` aliases, `HKEY_USERS\<SID>`, and `ControlSet*` prefixes) refuses recursive `[-key]` deletion of hive roots, depth-1 OS roots, built-in `HKCR` class/extension containers (`CLSID`, `Applications`, `.exe`, `exefile`, etc.), and core Windows system keys — degrading safely to value-level cleanup and rejecting `[`/`]` header-injection or BiDi/control characters.
 - **Minimal & ordered rollbacks**: Collapses redundant child deletions under added ancestor keys (`[-Parent]` deletes the full subtree) and orders recreated removed keys parent-before-child.
 
 ---
 
-## Safety & Permissions Notes
+## Security, Sanitization & Privacy Hardening
 
-- **Read-only by design**: `InstallDiff` never modifies the registry, services, tasks, or files during `snapshot` or `watch` (aside from running the installer command you pass after `--`).
-- **Administrator elevation**: Running from an elevated PowerShell/CMD prompt is recommended so InstallDiff can inspect restricted `HKLM` subkeys, all services, and all machine scheduled tasks. Any restricted item encountered without elevation is logged cleanly as a non-fatal warning rather than aborting the snapshot.
-- **Always review `undo.reg` before importing**: Registry rollbacks only undo registry changes (not files, services' binaries, or scheduled task XML files) and should be inspected before running `reg import undo.reg`.
-
-## Privacy & Data Handling
-
-- **100% Local & Offline**: `InstallDiff` makes zero outbound network calls and collects zero telemetry.
-- **What `installdiff-runs/` Contains**: By default, `watch` writes `before.json`, `after.json`, `diff.json`, `report.*`, and `undo.reg`. Unredacted snapshots include hostnames, user profile paths, task principals, persistent environment variables (including `HKCU\Environment` and `Session Manager\Environment`), and `hosts` entries. Use `--no-snapshots` or `--no-save` to minimize disk artifacts.
-- **Redacted Reports & Snapshots (`--redact`)**: Pass `--redact` to `watch`, `snapshot`, or `diff` to scrub hostnames, OS usernames in paths, task principals, sensitive environment variables (across both `env` and `Environment` registry keys), and installer CLI credentials before sharing files. Installer command comments written into `undo.reg` are automatically scrubbed for common CLI password/token/key flags.
+- **100% Local & Read-Only Collection**: `InstallDiff` makes zero outbound network calls, collects zero telemetry, and never mutates registry keys, services, scheduled tasks, or system files during `snapshot`, `diff`, `inspect`, or `export-undo`/`export-reg`. Running from an elevated prompt (**Run as Administrator**) is recommended for full `HKLM` and Scheduled Tasks visibility; restricted keys log non-fatal collector warnings instead of aborting.
+- **Display & Terminal Sanitization**: Every untrusted string rendered across terminal reports, Markdown, HTML, `inspect`, and CLI `stderr` error chains is stripped of Unicode BiDi Trojan-Source overrides/isolates, 7-bit and 8-bit C1 ANSI/OSC/DCS/APC escape sequences, and C0/C1 control bytes before preview truncation — while preserving Arabic, CJK, and emoji text and keeping raw `json` output lossless.
+- **GFM / Markdown Breakout Hardening (`--format markdown`)**: Structured GitHub-Flavored Markdown tables escape cell pipes with `2k+1` backslash parity (so Windows paths with odd or even trailing backslashes like `C:\dir\|...` never split GFM table columns) and render empty or BiDi/ANSI-only strings with a non-backtick `_(empty)_` placeholder so CommonMark two-backtick code fences can never be broken open.
+- **Deep Redaction & Outer-Quoted CLI Secret Scrubbing (`--redact`)**: Passing `--redact` to `watch`, `snapshot`, `diff`, or `inspect` scrubs hostnames, OS usernames in paths, task principals, `hosts` file paths, sensitive environment variables (including BiDi-obfuscated variable names) and registry keys, `Bearer`/`Basic` authorization headers, URL query secrets, space-separated CLI secret values after `=`/`:`, and outer-quoted multi-word `flag=value` installer arguments (such as `"--password=my super secret"`). Installer command comments inside `undo.reg` automatically scrub CLI password, token, and key flags even without `--redact`.
 
 ---
 
 ## Development & Verification
 
 ```bash
-# Run full unit & integration test suite
-cargo test
+# Check formatting
+cargo fmt --all -- --check
 
 # Strict zero-warning Clippy (including pedantic lints)
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings
+
+# Run full unit, CLI, report, and security integration test suite
+cargo test --all-targets --locked
 
 # Verify native Windows Win32 API bindings from Linux/macOS
-cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+cargo clippy --target x86_64-pc-windows-gnu --all-targets --locked -- -D warnings
 ```
 
 ---
@@ -255,13 +282,20 @@ MIT License — see [LICENSE](LICENSE).
 
 **[English](#installdiff)** | **العربية**
 
-> أداة سطر أوامر (CLI) سريعة ومكتوبة بلغة **Rust** لنظام **Windows**، تلتقط لقطة شاملة لحالة النظام قبل وبعد تشغيل أي ملف تثبيت (`watch -- <installer>`)، وتُنتج تقرير فروقات واضحًا (بصيغة نصية أو Markdown أو JSON)، مع تصدير ملف تراجع قياسي بصيغة `.reg` للتراجع عن تعديلات السجل (Registry).
+> أداة سطر أوامر (CLI) سريعة ومكتوبة بلغة **Rust** لنظام **Windows**، تلتقط لقطة شاملة لحالة النظام قبل وبعد تشغيل أي ملف تثبيت (`watch -- <installer>`)، وتُنتج تقارير فروقات بتصميم **Aegis Native** للطرفية أو **Markdown** محصّن أو **HTML** تفاعلي بدون أي JavaScript، مع تصدير ملف تراجع قياسي بصيغة `.reg` محمي ضد حذف مفاتيح النظام الأساسية.
 
 ---
 
 ## لماذا InstallDiff؟
 
-كثيرًا ما تقوم برامج التثبيت على Windows بإجراء تعديلات متفرقة في قائمة البرامج المثبتة، وخدمات النظام، والمهام المجدولة، وعناصر بدء التشغيل، ومفاتيح السجل (Registry)، ومتغيرات البيئة و`PATH`، وملف `hosts`، ومجلدات `Program Files` و`AppData`. تمنحك **InstallDiff** رؤية دقيقة وواضحة لكل ما تغيّر على جهازك بأمر واحد، مع ملف `.reg` جاهز للمراجعة والتراجع عن تغييرات السجل.
+كثيرًا ما تقوم برامج التثبيت على Windows بإجراء تعديلات متفرقة في قائمة البرامج المثبتة، وخدمات النظام، والمهام المجدولة، وعناصر بدء التشغيل، ومفاتيح السجل (Registry)، ومتغيرات البيئة و`PATH`، وملف `hosts`، ومجلدات `Program Files` و`AppData`. تمنحك **InstallDiff** سجلاً دقيقًا وواضحًا لكل ما تغيّر على جهازك بأمر واحد، مع تقارير جاهزة للمراجعة والأرشفة وملف `.reg` آمن للتراجع عن تغييرات السجل.
+
+---
+
+## نماذج التقارير (`text` · `html` · `markdown` · `json`)
+
+- **تقرير الطرفية Aegis Native (`--format text`)**: جدول ملخص متناسق للأعمدة (`Added / Modified / Removed / Total`) مع فواصل واضحة وألوان دلالية هادئة، يتعطّل فيه تلوين ANSI تلقائيًا عند التمرير عبر الأنابيب أو مع `--no-color` و`NO_COLOR` و`TERM=dumb`.
+- **تقرير HTML المستقل بدون JavaScript (`--format html`)**: ملف HTML واحد يعمل 100% دون اتصال بالإنترنت ودون أي وسم `<script>` أو مكتبات خارجية، مزوّد بسياسة أمان محتوى صارمة (`Strict CSP`)، ومبدّل سمات **Auto / Light / Dark** وفلاتر تغييرات **All / Added / Modified / Removed** مبنية بالكامل عبر CSS، مع تنسيق طباعة نظيف (`@media print`).
 
 ---
 
@@ -270,7 +304,7 @@ MIT License — see [LICENSE](LICENSE).
 | # | النطاق (`--only`/`--skip`) | المصادر التي يتم فحصها في Windows | تقليل الضوضاء |
 | - | --- | --- | --- |
 | 1 | `programs` | مفاتيح `Uninstall` في `HKLM` و`HKCU` لنظامي 64-bit و32-bit (`WOW6432Node`) | تجاهل المفاتيح الفارغة ومكونات النظام المخفية `SystemComponent=1` افتراضيًا (يمكن تضمينها عبر `--include-system-components`) |
-| 2 | `services` | `HKLM\SYSTEM\CurrentControlSet\Services` مع إثراء الحالة الحية من Service Control Manager | مقارنة الإعدادات البنيوية للخدمة وتجاهل تبدلات التشغيل/الإيقاف العابرة افتراضيًا (`--include-service-state` لتضمينها) |
+| 2 | `services` | `HKLM\SYSTEM\CurrentControlSet\Services` مع إثراء الحالة الحية من Service Control Manager | مقارنة الإعدادات البنيوية للخدمة (`ImagePath` و`ServiceDll` و`Start` وغيرها) وتجاهل تبدلات التشغيل/الإيقاف العابرة افتراضيًا (`--include-service-state` لتضمينها) |
 | 3 | `tasks` | مخرجات `schtasks.exe /Query /XML ONE` المستقلة عن لغة النظام، مع مسار بديل عبر `%SystemRoot%\System32\Tasks` | تعمل بدقة على جميع لغات Windows (العربية، الإنجليزية، وغيرها) دون التأثر بترجمة الأعمدة |
 | 4 | `startup` | مفاتيح `Run` و`RunOnce` و`Policies\Explorer\Run` في `HKLM`/`HKCU` + مجلدات بدء التشغيل للمستخدم ولجميع المستخدمين | تجاهل ملف `desktop.ini` تلقائيًا |
 | 5 | `registry` | مسارات سجل مختارة وعالية الأهمية في `HKLM` و`HKCU` + دعم مسارات مخصصة عبر `--reg-path` لأي فرع (`HKLM`, `HKCU`, `HKCR`, `HKU`, `HKCC`) | عمق بحث محدد وتجاهل المسارات المؤقتة المزعجة مثل `MuiCache` و`BagMRU` و`UserAssist` و`RecentDocs` |
@@ -280,16 +314,27 @@ MIT License — see [LICENSE](LICENSE).
 
 ---
 
-## التثبيت والبناء من المصدر
+## التثبيت والبناء
 
-يتطلب البناء **Rust 1.85** أو أحدث (Edition 2024):
+### التثبيت عبر Scoop على Windows (موصى به)
+
+</div>
+
+```powershell
+scoop bucket add byahmadammar https://github.com/byahmadammar/scoop-bucket
+scoop install byahmadammar/installdiff
+```
+
+<div dir="rtl">
+
+### البناء من المصدر (يتطلب Rust 1.86 أو أحدث — Edition 2024)
 
 </div>
 
 ```powershell
 git clone https://github.com/byahmadammar/installdiff.git
 cd installdiff
-cargo build --release
+cargo build --release --locked
 # الملف التنفيذي الناتج: target\release\installdiff.exe
 ```
 
@@ -300,12 +345,12 @@ cargo build --release
 </div>
 
 ```powershell
-cargo install --path .
+cargo install --path . --locked
 ```
 
 <div dir="rtl">
 
-> **ملاحظة:** أوامر الالتقاط المباشر (`watch` و`snapshot`) تعمل على نظام **Windows**، بينما أوامر التحليل والمقارنة وتصدير ملف التراجع (`diff` و`export-undo` و`inspect`) تعمل على **Windows وLinux وmacOS** لتحليل اللقطات المأخوذة مسبقًا من أي جهاز.
+> **ملاحظة:** أوامر الالتقاط المباشر (`watch` و`snapshot`) تعمل على نظام **Windows**، بينما أوامر التحليل والمقارنة وتصدير ملف التراجع (`diff` و`export-undo` / `export-reg` و`inspect`) تعمل على **Windows وLinux وmacOS** لتحليل اللقطات المأخوذة مسبقًا من أي جهاز.
 
 ---
 
@@ -317,23 +362,13 @@ cargo install --path .
 
 ```powershell
 # تشغيل افتراضي: يطبع التقرير في الطرفية ويحفظ حزمة كاملة داخل .\installdiff-runs\
-# تتضمن before.json و after.json و diff.json والتقرير وملف undo.reg
 installdiff watch -- .\MyAppSetup.exe /S
 
-# تثبيت حزمة MSI مع حفظ تقرير Markdown وملف التراجع في مجلد محدد
-installdiff watch --format markdown --out-dir .\audit-myapp -- msiexec.exe /i .\MyApp.msi /qn
+# تثبيت حزمة MSI مع حفظ تقرير HTML التفاعلي (بدون JS) في مجلد محدد عبر -o / --out
+installdiff watch --format html -o .\audit-myapp -- msiexec.exe /i .\MyApp.msi /qn
 
 # لبرامج التثبيت التي تُطلق عملية فرعية وتنتهي سريعًا:
-# استخدم --pause للانتظار حتى تضغط Enter بعد اكتمال التثبيت (أو --wait-after 10)
 installdiff watch --pause --undo-reg .\rollback.reg --report .\report.md --format markdown -- .\Bootstrapper.exe
-
-# إضافة مسارات سجل مخصصة (مع تحديد العمق @DEPTH) ومجلدات إضافية
-installdiff watch `
-  --reg-path "HKCU\SOFTWARE\MyVendor@6" `
-  --reg-path "HKLM\SOFTWARE\MyVendor@6" `
-  --dir "C:\Tools" `
-  --out-dir .\audit-custom `
-  -- .\Setup.exe
 
 # حصر الفحص في نطاقات محددة دون حفظ ملفات على القرص
 installdiff watch --only programs,services,registry,env --no-save -- .\Setup.exe
@@ -341,7 +376,7 @@ installdiff watch --only programs,services,registry,env --no-save -- .\Setup.exe
 
 <div dir="rtl">
 
-### ٢. الالتقاط اليدوي على مرحلتين (مناسب للتثبيت اليدوي أو عند الحاجة لإعادة التشغيل)
+### ٢. الالتقاط اليدوي على مرحلتين وتوليد تقارير HTML أو Markdown
 
 </div>
 
@@ -352,37 +387,38 @@ installdiff snapshot -o before.json --label "before-install"
 # 2. تنفيذ التثبيت يدويًا (وإعادة التشغيل إذا لزم الأمر)
 
 # 3. التقاط حالة النظام بعد التثبيت
-installdiff snapshot -o after.json --label "after-install"
+installdiff snapshot --out after.json --label "after-install"
 
-# 4. توليد تقرير الفروقات وملف التراجع .reg
-installdiff diff before.json after.json --format markdown --report report.md --undo-reg undo.reg
+# 4. توليد تقرير HTML أو Markdown مع ملف التراجع .reg
+installdiff diff before.json after.json --format html -o report.html --undo-reg undo.reg
+installdiff diff before.json after.json --format markdown --out report.md --redact
 ```
 
 <div dir="rtl">
 
-### ٣. تصدير ملف التراجع `.reg` وفحص اللقطات المحفوظة
+### ٣. تصدير ملف التراجع (`export-undo` / `export-reg`) وفحص اللقطات مع الحجب (`inspect --redact`)
 
 </div>
 
 ```powershell
-# تصدير ملف التراجع من لقطتين أو من ملف diff.json محفوظ مسبقًا
+# تصدير ملف التراجع (الأمر export-reg مرادف مباشر للأمر export-undo)
 installdiff export-undo --before before.json --after after.json -o undo.reg
-installdiff export-undo --diff diff.json -o undo_utf8.reg --reg-encoding utf8 --no-comments
+installdiff export-reg --diff diff.json --out undo_utf8.reg --reg-encoding utf8 --no-comments
 
-# عرض ملخص سريع لمحتويات أي لقطة محفوظة
-installdiff inspect before.json
+# عرض ملخص اللقطة مع حجب اسم الجهاز ومسارات المستخدم عبر --redact
+installdiff inspect before.json --redact --no-color
 ```
 
 <div dir="rtl">
 
 ---
 
-## ميزات ملف التراجع `.reg` وإرشادات الأمان
+## التحصينات الأمنية وميزات ملف التراجع `.reg`
 
-- **توافق كامل مع `Windows Registry Editor Version 5.00`**: يتم حفظ الملف افتراضيًا بترميز `UTF-16LE` مع علامة `BOM (FF FE)` وفواصل أسطر `CRLF` لضمان استيراد النصوص العربية وجميع محارف Unicode بدقة عبر `regedit.exe` أو `reg import` (مع توفر خيار `--reg-encoding utf8` عند الحاجة).
-- **حفظ دقيق لجميع أنواع قيم السجل**: يدعم `REG_SZ` (مع تحويل تلقائي إلى `hex(1):` للنصوص متعددة الأسطر)، و`REG_EXPAND_SZ`، و`REG_MULTI_SZ`، و`REG_DWORD`، و`REG_QWORD`، و`REG_BINARY`، والقيمة الافتراضية `@=`، مع تقسيم أسطر الـ hex الطويلة وفق معيار `regedit.exe`.
-- **تراجع ذكي ومرتب**: يدمج حذف المفاتيح الفرعية تحت المفتاح الأب المضاف (`[-Parent]`) لتجنب التكرار، ويُعيد إنشاء المفاتيح المحذوفة بترتيب الأب قبل الابن.
-- **قراءة فقط وآمنة**: لا تعدّل الأداة أي مفاتيح سجل أو ملفات نظام أثناء الفحص. يُنصح بتشغيلها بصلاحيات المسؤول (**Run as Administrator**) لقراءة جميع مفاتيح `HKLM` والخدمات والمهام المجدولة، ومراجعة ملف `undo.reg` يدويًا قبل استيراده.
+- **حماية مفاتيح النظام الأساسية في `.reg`**: تطبيع صارم لمسارات السجل يمنع إصدار أوامر حذف عودية `[-key]` لجذور الفروع (`HKLM`, `HKCU`, `HKCR`, `HKU`, `HKCC`) وحاويات النظام الأساسية وفئات `HKCR` المدمجة، مع رفض محارف التحكم و`BiDi` وحقن الأقواس `[`/`]`، والتحويل التلقائي غير الفاقد إلى `hex(1):` عند الحاجة.
+- **توافق كامل مع `Windows Registry Editor Version 5.00`**: حفظ افتراضي بترميز `UTF-16LE` مع `BOM` وفواصل `CRLF` لدعم العربية وجميع محارف Unicode بدقة في `regedit.exe`.
+- **تحصين جداول GFM / Markdown (`--format markdown`)**: تهريب علامات `|` بقاعدة تكافؤ الشرطات المائلة العكسية (`2k+1`) بحيث لا تؤدي مسارات Windows المنتهية بشرطة مائلة قبل `|` إلى كسر أعمدة الجدول، واستخدام عنصر نائب آمن `_(empty)_` لمنع انفتاح أسوار الكود الفارغة.
+- **تطهير المخرجات وحجب الأسرار المتقدم (`--redact`)**: إزالة محارف التوجيه المخفية `BiDi` وتسلسلات الهروب `ANSI/OSC/C1` من تقارير الطرفية وHTML وMarkdown ورسائل الخطأ مع الحفاظ الكامل على النصوص العربية والرموز التعبيرية، وحجب الأسرار في معاملات سطر الأوامر بما في ذلك القيم متعددة الكلمات المحاطة بعلامات اقتباس خارجية (`"--password=my super secret"`).
 
 ---
 
@@ -391,14 +427,9 @@ installdiff inspect before.json
 </div>
 
 ```bash
-# تشغيل جميع اختبارات الوحدات والاختبارات التكاملية
-cargo test
-
-# فحص Clippy الصارم بدون أي تحذيرات
-cargo clippy --all-targets -- -D warnings
-
-# التحقق من توافق شيفرة Windows API الأصلية على هدف x86_64-pc-windows-gnu
-cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
 ```
 
 <div dir="rtl">

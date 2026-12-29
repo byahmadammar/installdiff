@@ -6,8 +6,8 @@ InstallDiff snapshots Windows system state before and after running an installer
 
 | Version | Security Support |
 | --- | --- |
-| `1.0.x` (`main`) | Supported |
-| Older snapshots | Unsupported — upgrade to the latest release or build from `main` |
+| `1.1.x` (`main`) | Supported |
+| `< 1.1.0` | Unsupported — upgrade to `v1.1.0` or newer |
 
 ## Security Boundaries & Safe Defaults
 
@@ -39,8 +39,8 @@ Every tagged GitHub Release ships per-archive `.sha256` sidecars, a consolidated
 
 Windows (PowerShell):
 ```powershell
-$expected = (Get-Content .\installdiff-v1.0.0-x86_64-pc-windows-msvc.zip.sha256).Split(' ')[0].Trim().ToLowerInvariant()
-$actual = (Get-FileHash .\installdiff-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$expected = (Get-Content .\installdiff-v1.1.0-x86_64-pc-windows-msvc.zip.sha256).Split(' ')[0].Trim().ToLowerInvariant()
+$actual = (Get-FileHash .\installdiff-v1.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actual -ne $expected) { throw "SHA-256 mismatch: $actual != $expected" }
 Write-Host "SHA-256 verified: $actual"
 ```
@@ -53,7 +53,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ### 2. Verify SLSA Build Provenance (`gh`)
 
 ```bash
-gh attestation verify installdiff-v1.0.0-x86_64-pc-windows-msvc.zip --repo byahmadammar/installdiff
+gh attestation verify installdiff-v1.1.0-x86_64-pc-windows-msvc.zip --repo byahmadammar/installdiff
 ```
 
 ### 3. Inspect Dependency Inventory (SBOM)
