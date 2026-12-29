@@ -62,8 +62,14 @@ const SENSITIVE_ENV_SUFFIXES: &[&str] = &[
 
 /// Returns `true` if an environment variable / Environment registry value name
 /// commonly holds secrets, tokens, passwords, or connection credentials.
+/// Strips invisible zero-width and `BiDi` format characters prior to matching so
+/// obfuscated variable names cannot evade redaction.
 pub fn is_sensitive_env_name(name: &str) -> bool {
-    let upper = name.trim().to_ascii_uppercase();
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| !crate::sanitize::is_invisible_format_char(c))
+        .collect();
+    let upper = cleaned.trim().to_ascii_uppercase();
     if upper.is_empty() || upper == "PATH" || upper == "PATHEXT" || upper == "PUBLIC" {
         return false;
     }
@@ -89,11 +95,12 @@ pub fn is_environment_registry_key(path: &str) -> bool {
 }
 
 /// Sanitizes installer command lines by masking URL credentials, query secrets,
-/// and common CLI password/token/license-key arguments.
+/// Bearer/Basic authorization headers, and common CLI password/token/license-key arguments.
 pub fn redact_command_line(input: &str) -> String {
     let step1 = redact_url_credentials(input);
     let step2 = redact_query_secrets(&step1);
-    redact_cli_secrets(&step2)
+    let step3 = redact_bearer_tokens(&step2);
+    redact_cli_secrets(&step3)
 }
 
 /// Redacts OS user profile paths (`C:\Users\<user>`, `/Users/<user>`, `/home/<user>`)
@@ -121,6 +128,9 @@ pub fn redact_snapshot(snapshot: &Snapshot) -> Snapshot {
     }
     redact_registry_snapshot(&mut out.registry);
     redact_env_snapshot(&mut out.env);
+    if let Some(ref mut hosts) = out.hosts {
+        hosts.path = redact_text(&hosts.path);
+    }
     for f in &mut out.folders {
         f.root_path = redact_text(&f.root_path);
     }
@@ -144,6 +154,9 @@ pub fn redact_diff(diff: &SnapshotDiff) -> SnapshotDiff {
     redact_collection_diff(&mut out.startup_entries, redact_startup);
     redact_registry_diff(&mut out.registry);
     redact_env_diff(&mut out.env);
+    if let Some(ref mut hosts) = out.hosts {
+        hosts.path = redact_text(&hosts.path);
+    }
     for folder in &mut out.folders {
         redact_folder_diff(folder);
     }
@@ -194,11 +207,17 @@ fn redact_service(s: &mut WindowsService) {
     if let Some(ref mut acct) = s.account {
         *acct = redact_principal(acct);
     }
+    if let Some(ref mut desc) = s.description {
+        *desc = redact_text(desc);
+    }
 }
 
 fn redact_task(t: &mut ScheduledTask) {
     if let Some(ref mut author) = t.author {
         *author = redact_principal(author);
+    }
+    if let Some(ref mut desc) = t.description {
+        *desc = redact_text(desc);
     }
     if let Some(ref mut user_id) = t.user_id {
         *user_id = redact_principal(user_id);
@@ -297,8 +316,8 @@ fn redact_env_diff(env: &mut EnvDiff) {
     redact_env_scope_diff(&mut env.user);
 }
 
-fn redact_reg_value(key_path: &str, value_name: &str, value: &mut RegValue) {
-    let force_secret = is_environment_registry_key(key_path) && is_sensitive_env_name(value_name);
+fn redact_reg_value(_key_path: &str, value_name: &str, value: &mut RegValue) {
+    let force_secret = is_sensitive_env_name(value_name);
     match value {
         RegValue::Sz(s) | RegValue::ExpandSz(s) => {
             if force_secret {
@@ -530,11 +549,14 @@ fn redact_query_secrets(input: &str) -> String {
     while i < bytes.len() {
         let at_param_start = i > 0 && matches!(bytes[i - 1], b'?' | b'&');
         if at_param_start {
-            let rest_lower = input[i..].to_ascii_lowercase();
+            let remaining = &bytes[i..];
             let mut matched_len = None;
             for param in SENSITIVE_PARAMS {
-                if rest_lower.starts_with(param) {
-                    matched_len = Some(param.len());
+                let pbytes = param.as_bytes();
+                if remaining.len() >= pbytes.len()
+                    && remaining[..pbytes.len()].eq_ignore_ascii_case(pbytes)
+                {
+                    matched_len = Some(pbytes.len());
                     break;
                 }
             }
@@ -557,6 +579,92 @@ fn redact_query_secrets(input: &str) -> String {
     }
 
     out
+}
+
+fn redact_bearer_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if boundary {
+            let remaining = &bytes[i..];
+            let matched_prefix = if remaining.len() > 7
+                && remaining[..6].eq_ignore_ascii_case(b"bearer")
+                && matches!(remaining[6], b' ' | b'\t')
+            {
+                Some(6)
+            } else if remaining.len() > 14
+                && remaining[..14].eq_ignore_ascii_case(b"authorization:")
+            {
+                let mut ws = 14;
+                while ws < remaining.len() && matches!(remaining[ws], b' ' | b'\t') {
+                    ws += 1;
+                }
+                if remaining[ws..].len() > 6
+                    && remaining[ws..ws + 5].eq_ignore_ascii_case(b"basic")
+                    && matches!(remaining[ws + 5], b' ' | b'\t')
+                {
+                    Some(ws + 5)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(prefix_len) = matched_prefix {
+                let mut ws_end = i + prefix_len;
+                while ws_end < bytes.len() && matches!(bytes[ws_end], b' ' | b'\t') {
+                    ws_end += 1;
+                }
+                if ws_end < bytes.len()
+                    && !bytes[ws_end].is_ascii_whitespace()
+                    && !matches!(bytes[ws_end], b'"' | b'\'')
+                {
+                    out.push_str(&input[i..ws_end]);
+                    out.push_str(REDACTED);
+                    i = ws_end;
+                    while i < bytes.len()
+                        && !bytes[i].is_ascii_whitespace()
+                        && !matches!(bytes[i], b'"' | b'\'' | b',' | b';')
+                    {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn scan_quoted_value(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 1 < bytes.len()
+            && (bytes[i + 1] == quote || bytes[i + 1] == b'\\')
+        {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        if bytes[i] == b'\n' || bytes[i] == b'\r' {
+            return i;
+        }
+        i += 1;
+    }
+    i
 }
 
 fn redact_cli_secrets(input: &str) -> String {
@@ -605,9 +713,57 @@ fn redact_cli_secrets(input: &str) -> String {
                 .trim_matches(|c| c == '"' || c == '\'')
                 .to_string();
             let is_secret_lhs = SECRET_FLAGS.contains(&lhs.as_str()) || is_sensitive_env_name(&lhs);
-            if is_secret_lhs && sep_idx + 1 < tok.len() {
-                out.push_str(&tok[..=sep_idx]);
-                out.push_str(REDACTED);
+            if is_secret_lhs {
+                let outer_quote = if matches!(bytes[tok_start], b'"' | b'\'') {
+                    Some(bytes[tok_start])
+                } else {
+                    None
+                };
+
+                if let Some(q) = outer_quote {
+                    let quote_end = scan_quoted_value(bytes, tok_start);
+                    // Only treat as outer-quoted flag=value when the opening quote spans past `=`/`:`
+                    // (e.g. `"--password=my super secret"` from `watch::format_command_line`).
+                    if quote_end > tok_start + sep_idx + 1 {
+                        i = quote_end;
+                        out.push_str(&tok[..=sep_idx]);
+                        out.push_str(REDACTED);
+                        if i > tok_start + sep_idx + 1 && bytes[i - 1] == q {
+                            out.push(q as char);
+                        }
+                        continue;
+                    }
+                }
+
+                if sep_idx + 1 < tok.len() {
+                    let val_start = tok_start + sep_idx + 1;
+                    if matches!(bytes[val_start], b'"' | b'\'') {
+                        i = scan_quoted_value(bytes, val_start);
+                    }
+                    out.push_str(&tok[..=sep_idx]);
+                    out.push_str(REDACTED);
+                    continue;
+                }
+
+                // Trailing `=` or `:` followed by a space-separated value (e.g. `--password= "my secret"`).
+                out.push_str(tok);
+                let ws_start = i;
+                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                if i > ws_start && i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    out.push_str(&input[ws_start..i]);
+                    if matches!(bytes[i], b'"' | b'\'') {
+                        i = scan_quoted_value(bytes, i);
+                    } else {
+                        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                    }
+                    out.push_str(REDACTED);
+                } else {
+                    i = ws_start;
+                }
                 continue;
             }
         }
@@ -619,10 +775,14 @@ fn redact_cli_secrets(input: &str) -> String {
             while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                 i += 1;
             }
-            if i > ws_start && i < bytes.len() && bytes[i] != b'\n' {
+            if i > ws_start && i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
                 out.push_str(&input[ws_start..i]);
-                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                    i += 1;
+                if matches!(bytes[i], b'"' | b'\'') {
+                    i = scan_quoted_value(bytes, i);
+                } else {
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
                 }
                 out.push_str(REDACTED);
             } else {
@@ -688,5 +848,47 @@ mod tests {
                 assert_eq!(out, input);
             }
         }
+    }
+
+    #[test]
+    fn redacts_outer_quoted_and_trailing_separator_cli_secrets() {
+        let cmd = concat!(
+            r#"setup.exe "--password=my super hunter_pw" "#,
+            r#"'API_KEY=another multi chunk_alpha tok_val' "#,
+            r#""--token=has \"escaped\" chunk_beta" "#,
+            r#"--password= "spaced confidential_val" "#,
+            r#"--api-key= unquoted_next "#,
+            r#"--secret="" "#,
+            r#""--key"=direct_after_quoted_lhs --silent"#
+        );
+        let scrubbed = redact_command_line(cmd);
+        for leaked in [
+            "my",
+            "super",
+            "hunter_pw",
+            "another",
+            "multi",
+            "chunk_alpha",
+            "tok_val",
+            "escaped",
+            "chunk_beta",
+            "spaced",
+            "confidential_val",
+            "unquoted_next",
+            "direct_after_quoted_lhs",
+        ] {
+            assert!(
+                !scrubbed.contains(leaked),
+                "leaked token {leaked:?} in: {scrubbed}"
+            );
+        }
+        assert!(scrubbed.contains("\"--password=<REDACTED>\""));
+        assert!(scrubbed.contains("'API_KEY=<REDACTED>'"));
+        assert!(scrubbed.contains("\"--token=<REDACTED>\""));
+        assert!(scrubbed.contains("--password= <REDACTED>"));
+        assert!(scrubbed.contains("--api-key= <REDACTED>"));
+        assert!(scrubbed.contains("--secret=<REDACTED>"));
+        assert!(scrubbed.contains("\"--key\"=<REDACTED>"));
+        assert!(scrubbed.contains("--silent"));
     }
 }

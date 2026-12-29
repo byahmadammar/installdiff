@@ -8,6 +8,7 @@ pub mod model;
 pub mod redact;
 pub mod reg_export;
 pub mod report;
+pub mod sanitize;
 pub mod watch;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
