@@ -843,3 +843,181 @@ fn osc_padding_cannot_hide_registry_payload_past_preview_truncation() {
         );
     }
 }
+
+#[test]
+fn markdown_blocks_empty_code_span_breakout_and_backslash_pipe_table_injection() {
+    let mut before = Snapshot::default();
+    let mut after = Snapshot::default();
+
+    // Vector 1: Empty and BiDi-only before values paired with backtick `<script>` after values
+    // on the same Markdown table row must NEVER emit an unclosed ` `` ` opener.
+    before.env.user.insert(
+        "EMPTY_BEFORE".to_string(),
+        EnvVar {
+            name: "EMPTY_BEFORE".to_string(),
+            value: String::new(),
+            expandable: false,
+            scope: EntryScope::User,
+        },
+    );
+    after.env.user.insert(
+        "EMPTY_BEFORE".to_string(),
+        EnvVar {
+            name: "EMPTY_BEFORE".to_string(),
+            value: "`<script>alert(1)</script>[phish](https://evil.test)".to_string(),
+            expandable: false,
+            scope: EntryScope::User,
+        },
+    );
+    before.env.user.insert(
+        "BIDI_ONLY_BEFORE".to_string(),
+        EnvVar {
+            name: "BIDI_ONLY_BEFORE".to_string(),
+            value: "\u{202E}\x1b[31m".to_string(),
+            expandable: false,
+            scope: EntryScope::User,
+        },
+    );
+    after.env.user.insert(
+        "BIDI_ONLY_BEFORE".to_string(),
+        EnvVar {
+            name: "BIDI_ONLY_BEFORE".to_string(),
+            value: "`<img src=x onerror=alert(2)>".to_string(),
+            expandable: false,
+            scope: EntryScope::User,
+        },
+    );
+
+    // Vector 2: Odd and even backslash runs immediately preceding `|` must never split GFM tables.
+    for (idx, payload) in [
+        r"C:\dir\|forged_col",
+        r"C:\dir\\|forged_col",
+        r"C:\dir\\\|forged_col",
+        r"a|b\|c\\|d\\\|e",
+    ]
+    .iter()
+    .enumerate()
+    {
+        after.env.user.insert(
+            format!("PIPE_{idx}"),
+            EnvVar {
+                name: format!("PIPE_{idx}"),
+                value: (*payload).to_string(),
+                expandable: false,
+                scope: EntryScope::User,
+            },
+        );
+    }
+
+    let diff = compute_diff(&before, &after, DiffOptions::default());
+    let md = render_report(&diff, ReportFormat::Markdown, RenderOptions::default()).unwrap();
+
+    // Must emit `_(empty)_` instead of an unclosed ` `` ` opener before `->`.
+    assert!(
+        !md.contains("| `` ->"),
+        "unclosed empty backtick fence ` `` ` emitted:\n{md}"
+    );
+    assert!(md.contains("| _(empty)_ -> `` "));
+
+    // Outside properly closed code spans, zero raw HTML or Markdown links may appear.
+    let outside_code = strip_md_inline_code_spans(&md);
+    assert!(
+        !outside_code.contains("<script"),
+        "CommonMark empty code-span breakout exposed <script>: {outside_code}"
+    );
+    assert!(
+        !outside_code.contains("<img"),
+        "CommonMark empty code-span breakout exposed <img>: {outside_code}"
+    );
+    assert!(
+        !outside_code.contains("[phish]("),
+        "CommonMark empty code-span breakout exposed Markdown link: {outside_code}"
+    );
+
+    // Every GFM table row must preserve exact unescaped column count across all backslash/pipe payloads.
+    let mut expected_cols: Option<usize> = None;
+    for line in md.lines() {
+        if line.starts_with('|') && line.ends_with('|') {
+            let pipes = count_unescaped_pipes(line);
+            if let Some(exp) = expected_cols {
+                assert_eq!(
+                    pipes, exp,
+                    "GFM table column breakout on backslash-pipe payload in row: {line}"
+                );
+            } else {
+                expected_cols = Some(pipes);
+            }
+        } else {
+            expected_cols = None;
+        }
+    }
+}
+
+#[test]
+fn watch_format_command_line_outer_quoted_secrets_redact_completely_across_outputs() {
+    use installdiff::watch::format_command_line;
+
+    // Simulate OS argv passed to `installdiff watch --redact -- setup.exe --password="my super secret"`
+    // where the shell hands `--password=my super secret` as a single argv element and
+    // `format_command_line` wraps it in outer double quotes.
+    let argv = vec![
+        "setup.exe".to_string(),
+        "--password=my super hunter_secret".to_string(),
+        "API_KEY=synth multi chunk_tok key".to_string(),
+        r#"--token=has "quoted" val_secret"#.to_string(),
+        "--password=".to_string(),
+        "post_eq_tok equals_tok val_two".to_string(),
+        "--silent".to_string(),
+    ];
+    let formatted = format_command_line(&argv);
+    assert!(formatted.contains("\"--password=my super hunter_secret\""));
+    assert!(formatted.contains("\"API_KEY=synth multi chunk_tok key\""));
+
+    let mut raw_diff = compute_diff(
+        &Snapshot::default(),
+        &Snapshot::default(),
+        DiffOptions::default(),
+    );
+    raw_diff.installer_command = Some(formatted);
+
+    let leaked_tokens = [
+        "super",
+        "hunter_secret",
+        "synth",
+        "multi",
+        "chunk_tok",
+        "quoted",
+        "val_secret",
+        "post_eq_tok",
+        "equals_tok",
+        "val_two",
+    ];
+
+    // 1. undo.reg comment automatically scrubs outer-quoted & trailing-separator secrets.
+    let undo = generate_undo_reg(&raw_diff, RegExportOptions::default());
+    for leaked in leaked_tokens {
+        assert!(
+            !undo.content.contains(leaked),
+            "undo.reg comment leaked {leaked:?}: {}",
+            undo.content
+        );
+    }
+
+    // 2. Redacted diff and all rendered report formats contain zero secret fragments.
+    let red_diff = redact_diff(&raw_diff);
+    for fmt in [
+        ReportFormat::Text,
+        ReportFormat::Markdown,
+        ReportFormat::Html,
+        ReportFormat::Json,
+    ] {
+        let rendered = render_report(&red_diff, fmt, RenderOptions::default()).unwrap();
+        for leaked in leaked_tokens {
+            assert!(
+                !rendered.contains(leaked),
+                "{fmt:?} report leaked {leaked:?} from outer-quoted CLI secret"
+            );
+        }
+        assert!(rendered.contains("--silent"));
+    }
+}

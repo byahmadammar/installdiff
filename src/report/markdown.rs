@@ -822,9 +822,10 @@ pub fn md_escape_text(input: &str) -> String {
     out
 }
 
-/// Formats arbitrary untrusted text as a GFM-safe inline code span by stripping ANSI/BiDi/control
+/// Formats arbitrary untrusted text as a GFM-safe inline code span by stripping ANSI/`BiDi`/control
 /// sequences, flattening newlines, and selecting a backtick fence strictly longer than any
-/// contiguous backtick run in `input`.
+/// contiguous backtick run in `input`. Empty results render as `_(empty)_` so an unclosed ` `` `
+/// `CommonMark` fence is never emitted.
 pub fn md_code(input: &str) -> String {
     wrap_code_span(&sanitize_untrusted(input))
 }
@@ -832,16 +833,46 @@ pub fn md_code(input: &str) -> String {
 /// Formats arbitrary untrusted text as a GFM-table-safe inline code span.
 ///
 /// Per GFM spec section 4.10 (Tables), unescaped `|` characters split table cells even inside
-/// inline code spans; this helper escapes `|` as `\|` prior to backtick fencing.
+/// inline code spans; this helper guarantees every `|` is preceded by an odd run of backslashes
+/// (`2k + 1` for `k` preceding backslashes) prior to backtick fencing so inputs such as
+/// `C:\dir\|forged`, `\\|`, and `\\\|` can never break out of a table cell.
 pub fn md_table_code(input: &str) -> String {
     let clean = sanitize_untrusted(input);
-    let pipe_escaped = clean.replace('|', r"\|");
+    let pipe_escaped = escape_gfm_table_pipes(&clean);
     wrap_code_span(&pipe_escaped)
+}
+
+fn escape_gfm_table_pipes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending_backslashes = 0usize;
+    for ch in s.chars() {
+        if ch == '\\' {
+            pending_backslashes += 1;
+        } else if ch == '|' {
+            for _ in 0..=(pending_backslashes * 2) {
+                out.push('\\');
+            }
+            out.push('|');
+            pending_backslashes = 0;
+        } else {
+            for _ in 0..pending_backslashes {
+                out.push('\\');
+            }
+            pending_backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..pending_backslashes {
+        out.push('\\');
+    }
+    out
 }
 
 fn wrap_code_span(sanitized: &str) -> String {
     if sanitized.is_empty() {
-        return "``".to_string();
+        // CommonMark §6.1 parses ` `` ` as an unclosed 2-backtick opener, not an empty code span;
+        // emit a non-backtick placeholder so subsequent backtick spans on the same line cannot break out.
+        return "_(empty)_".to_string();
     }
     let mut max_run = 0usize;
     let mut cur_run = 0usize;
@@ -872,11 +903,23 @@ mod tests {
 
     #[test]
     fn escapes_backticks_and_newlines_in_markdown_code_spans() {
+        assert_eq!(md_code(""), "_(empty)_");
+        assert_eq!(md_code("\u{202E}\x1b[31m"), "_(empty)_");
         assert_eq!(md_code("plain"), "`plain`");
         assert_eq!(md_code("a`b"), "``a`b``");
         assert_eq!(md_code("`leading`"), "`` `leading` ``");
         assert_eq!(md_code("a```b\r\n## Fake"), "````a```b ## Fake````");
         assert_eq!(md_table_code("a|b"), r"`a\|b`");
+        assert_eq!(md_table_code(r"C:\dir\|forged"), r"`C:\dir\\\|forged`");
+        assert_eq!(md_table_code(r"C:\dir\\|forged"), r"`C:\dir\\\\\|forged`");
+        assert_eq!(
+            md_table_code(r"C:\dir\\\|forged"),
+            r"`C:\dir\\\\\\\|forged`"
+        );
+        assert_eq!(
+            md_table_code(r"C:\Program Files\App"),
+            r"`C:\Program Files\App`"
+        );
 
         let before = Snapshot::default();
         let mut after = Snapshot::default();

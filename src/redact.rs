@@ -713,13 +713,57 @@ fn redact_cli_secrets(input: &str) -> String {
                 .trim_matches(|c| c == '"' || c == '\'')
                 .to_string();
             let is_secret_lhs = SECRET_FLAGS.contains(&lhs.as_str()) || is_sensitive_env_name(&lhs);
-            if is_secret_lhs && sep_idx + 1 < tok.len() {
-                let val_start = tok_start + sep_idx + 1;
-                if matches!(bytes[val_start], b'"' | b'\'') {
-                    i = scan_quoted_value(bytes, val_start);
+            if is_secret_lhs {
+                let outer_quote = if matches!(bytes[tok_start], b'"' | b'\'') {
+                    Some(bytes[tok_start])
+                } else {
+                    None
+                };
+
+                if let Some(q) = outer_quote {
+                    let quote_end = scan_quoted_value(bytes, tok_start);
+                    // Only treat as outer-quoted flag=value when the opening quote spans past `=`/`:`
+                    // (e.g. `"--password=my super secret"` from `watch::format_command_line`).
+                    if quote_end > tok_start + sep_idx + 1 {
+                        i = quote_end;
+                        out.push_str(&tok[..=sep_idx]);
+                        out.push_str(REDACTED);
+                        if i > tok_start + sep_idx + 1 && bytes[i - 1] == q {
+                            out.push(q as char);
+                        }
+                        continue;
+                    }
                 }
-                out.push_str(&tok[..=sep_idx]);
-                out.push_str(REDACTED);
+
+                if sep_idx + 1 < tok.len() {
+                    let val_start = tok_start + sep_idx + 1;
+                    if matches!(bytes[val_start], b'"' | b'\'') {
+                        i = scan_quoted_value(bytes, val_start);
+                    }
+                    out.push_str(&tok[..=sep_idx]);
+                    out.push_str(REDACTED);
+                    continue;
+                }
+
+                // Trailing `=` or `:` followed by a space-separated value (e.g. `--password= "my secret"`).
+                out.push_str(tok);
+                let ws_start = i;
+                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                if i > ws_start && i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    out.push_str(&input[ws_start..i]);
+                    if matches!(bytes[i], b'"' | b'\'') {
+                        i = scan_quoted_value(bytes, i);
+                    } else {
+                        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                    }
+                    out.push_str(REDACTED);
+                } else {
+                    i = ws_start;
+                }
                 continue;
             }
         }
@@ -804,5 +848,47 @@ mod tests {
                 assert_eq!(out, input);
             }
         }
+    }
+
+    #[test]
+    fn redacts_outer_quoted_and_trailing_separator_cli_secrets() {
+        let cmd = concat!(
+            r#"setup.exe "--password=my super hunter_pw" "#,
+            r#"'API_KEY=another multi chunk_alpha tok_val' "#,
+            r#""--token=has \"escaped\" chunk_beta" "#,
+            r#"--password= "spaced confidential_val" "#,
+            r#"--api-key= unquoted_next "#,
+            r#"--secret="" "#,
+            r#""--key"=direct_after_quoted_lhs --silent"#
+        );
+        let scrubbed = redact_command_line(cmd);
+        for leaked in [
+            "my",
+            "super",
+            "hunter_pw",
+            "another",
+            "multi",
+            "chunk_alpha",
+            "tok_val",
+            "escaped",
+            "chunk_beta",
+            "spaced",
+            "confidential_val",
+            "unquoted_next",
+            "direct_after_quoted_lhs",
+        ] {
+            assert!(
+                !scrubbed.contains(leaked),
+                "leaked token {leaked:?} in: {scrubbed}"
+            );
+        }
+        assert!(scrubbed.contains("\"--password=<REDACTED>\""));
+        assert!(scrubbed.contains("'API_KEY=<REDACTED>'"));
+        assert!(scrubbed.contains("\"--token=<REDACTED>\""));
+        assert!(scrubbed.contains("--password= <REDACTED>"));
+        assert!(scrubbed.contains("--api-key= <REDACTED>"));
+        assert!(scrubbed.contains("--secret=<REDACTED>"));
+        assert!(scrubbed.contains("\"--key\"=<REDACTED>"));
+        assert!(scrubbed.contains("--silent"));
     }
 }
