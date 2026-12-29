@@ -44,6 +44,7 @@ pub enum Commands {
     Diff(DiffArgs),
 
     /// Export a Windows Registry Editor v5.00 undo `.reg` script from snapshots or a saved diff JSON.
+    #[command(alias = "export-reg")]
     ExportUndo(ExportUndoArgs),
 
     /// Print summary statistics of a saved snapshot JSON file.
@@ -54,6 +55,7 @@ pub enum Commands {
 pub enum CliReportFormat {
     Text,
     Markdown,
+    Html,
     Json,
 }
 
@@ -62,6 +64,7 @@ impl From<CliReportFormat> for ReportFormat {
         match value {
             CliReportFormat::Text => Self::Text,
             CliReportFormat::Markdown => Self::Markdown,
+            CliReportFormat::Html => Self::Html,
             CliReportFormat::Json => Self::Json,
         }
     }
@@ -157,6 +160,10 @@ impl CollectionArgs {
             config.scopes.remove(&scope);
         }
 
+        if config.scopes.is_empty() {
+            bail!("no snapshot scopes enabled (check --only and --skip flags)");
+        }
+
         if self.only_custom_reg {
             config.registry_targets.clear();
         }
@@ -211,7 +218,7 @@ pub struct WatchArgs {
     pub format: CliReportFormat,
 
     /// Directory to write `before.json`, `after.json`, `diff.json`, `report.*`, and `undo.reg`.
-    #[arg(short = 'o', long)]
+    #[arg(short = 'o', long, alias = "out")]
     pub out_dir: Option<PathBuf>,
 
     /// Write the rendered diff report to a specific file path.
@@ -231,7 +238,7 @@ pub struct WatchArgs {
     pub no_snapshots: bool,
 
     /// Do not write any files to disk (print report to stdout only).
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["out_dir", "report", "undo_reg"])]
     pub no_save: bool,
 
     /// Wait N seconds after the installer exits before taking the after-snapshot (helpful for bootstrappers).
@@ -273,7 +280,7 @@ pub struct SnapshotArgs {
     pub collection: CollectionArgs,
 
     /// Destination path for the JSON snapshot file.
-    #[arg(short = 'o', long)]
+    #[arg(short = 'o', long, alias = "out")]
     pub output: PathBuf,
 
     /// Optional human-readable label embedded in snapshot metadata.
@@ -298,7 +305,7 @@ pub struct DiffArgs {
     pub format: CliReportFormat,
 
     /// Write rendered report to this path in addition to printing to stdout.
-    #[arg(long)]
+    #[arg(short = 'o', long, alias = "out")]
     pub report: Option<PathBuf>,
 
     /// Write full structured diff JSON to this path.
@@ -349,7 +356,7 @@ pub struct ExportUndoArgs {
     pub after: Option<PathBuf>,
 
     /// Output path for the undo `.reg` script.
-    #[arg(short = 'o', long)]
+    #[arg(short = 'o', long, alias = "out")]
     pub output: PathBuf,
 
     /// Encoding for the exported `.reg` file.
@@ -369,6 +376,10 @@ pub struct InspectArgs {
     /// Disable ANSI color output.
     #[arg(long)]
     pub no_color: bool,
+
+    /// Redact hostnames and user profile paths before displaying the summary.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 /// Entry point executing a parsed CLI command.
@@ -382,8 +393,58 @@ pub fn execute(cli: Cli) -> Result<()> {
     }
 }
 
+/// Evaluates whether ANSI color output is permitted per `--no-color`, `NO_COLOR`, `TERM=dumb`, and TTY status.
+pub fn should_use_color_with(
+    no_color: bool,
+    no_color_env: Option<&std::ffi::OsStr>,
+    term_env: Option<&std::ffi::OsStr>,
+    is_tty: bool,
+) -> bool {
+    !no_color
+        && no_color_env.is_none_or(std::ffi::OsStr::is_empty)
+        && term_env.is_none_or(|v| v != "dumb")
+        && is_tty
+}
+
 fn should_use_color(no_color: bool) -> bool {
-    !no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
+    should_use_color_with(
+        no_color,
+        std::env::var_os("NO_COLOR").as_deref(),
+        std::env::var_os("TERM").as_deref(),
+        std::io::stdout().is_terminal(),
+    )
+}
+
+/// Returns `true` when ANSI color is permitted on stderr diagnostics.
+pub fn should_use_stderr_color() -> bool {
+    should_use_color_with(
+        false,
+        std::env::var_os("NO_COLOR").as_deref(),
+        std::env::var_os("TERM").as_deref(),
+        std::io::stderr().is_terminal(),
+    )
+}
+
+/// Formats an `anyhow::Error` chain cleanly for stderr, stripping untrusted ANSI/BiDi/control bytes.
+pub fn format_cli_error(err: &anyhow::Error, color: bool) -> String {
+    use std::fmt::Write as _;
+
+    let p = crate::report::style::Palette::new(color);
+    let mut out = String::new();
+    let mut chain = err.chain();
+    if let Some(top) = chain.next() {
+        let msg = crate::sanitize::sanitize_untrusted(&top.to_string());
+        let _ = writeln!(out, "{} {msg}", p.removed("error:"));
+    }
+    for cause in chain {
+        let msg = crate::sanitize::sanitize_untrusted(&cause.to_string());
+        let _ = writeln!(out, "  {} {msg}", p.muted("caused by:"));
+    }
+    out
+}
+
+fn safe_path_display(path: &std::path::Path) -> String {
+    crate::sanitize::sanitize_untrusted(&path.display().to_string())
 }
 
 fn handle_watch(args: WatchArgs) -> Result<()> {
@@ -423,15 +484,18 @@ fn handle_watch(args: WatchArgs) -> Result<()> {
     print!("{}", outcome.rendered_report);
 
     if let Some(dir) = &outcome.artifacts.out_dir {
-        eprintln!("\n[InstallDiff] Artifacts written to: {}", dir.display());
+        eprintln!(
+            "\n[InstallDiff] Artifacts written to: {}",
+            safe_path_display(dir)
+        );
     }
     if let Some(report) = &outcome.artifacts.report {
-        eprintln!("  Report   : {}", report.display());
+        eprintln!("  Report   : {}", safe_path_display(report));
     }
     if let Some(undo) = &outcome.artifacts.undo_reg {
         eprintln!(
             "  Undo .reg: {} ({} key delete, {} key recreate, {} val delete, {} val restore)",
-            undo.display(),
+            safe_path_display(undo),
             outcome.undo_reg.keys_to_delete,
             outcome.undo_reg.keys_to_recreate,
             outcome.undo_reg.values_to_delete,
@@ -456,7 +520,7 @@ fn handle_snapshot(args: SnapshotArgs) -> Result<()> {
         .with_context(|| format!("failed to save snapshot to {}", args.output.display()))?;
     eprintln!(
         "[InstallDiff] Snapshot saved to {} ({} programs, {} services, {} tasks, {} startup, {} registry keys, {} folders)",
-        args.output.display(),
+        safe_path_display(&args.output),
         snapshot.programs.len(),
         snapshot.services.len(),
         snapshot.scheduled_tasks.len(),
@@ -508,14 +572,17 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
             },
         )?;
         write_report_file(report_path, &plain_report)?;
-        eprintln!("[InstallDiff] Report saved to {}", report_path.display());
+        eprintln!(
+            "[InstallDiff] Report saved to {}",
+            safe_path_display(report_path)
+        );
     }
 
     if let Some(diff_json_path) = &args.diff_json {
         diff.save_json(diff_json_path)?;
         eprintln!(
             "[InstallDiff] Diff JSON saved to {}",
-            diff_json_path.display()
+            safe_path_display(diff_json_path)
         );
     }
 
@@ -531,7 +598,7 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
         undo.write_to_file(undo_path, encoding)?;
         eprintln!(
             "[InstallDiff] Undo .reg exported to {} ({} key delete, {} key recreate, {} val delete, {} val restore)",
-            undo_path.display(),
+            safe_path_display(undo_path),
             undo.keys_to_delete,
             undo.keys_to_recreate,
             undo.values_to_delete,
@@ -569,7 +636,7 @@ fn handle_export_undo(args: &ExportUndoArgs) -> Result<()> {
     undo.write_to_file(&args.output, encoding)?;
     eprintln!(
         "[InstallDiff] Undo .reg exported to {} ({} key delete, {} key recreate, {} val delete, {} val restore)",
-        args.output.display(),
+        safe_path_display(&args.output),
         undo.keys_to_delete,
         undo.keys_to_recreate,
         undo.values_to_delete,
@@ -579,8 +646,13 @@ fn handle_export_undo(args: &ExportUndoArgs) -> Result<()> {
 }
 
 fn handle_inspect(args: &InspectArgs) -> Result<()> {
-    let snapshot = Snapshot::load_json(&args.snapshot)
+    let raw_snapshot = Snapshot::load_json(&args.snapshot)
         .with_context(|| format!("failed to load snapshot {}", args.snapshot.display()))?;
+    let snapshot = if args.redact {
+        crate::redact::redact_snapshot(&raw_snapshot)
+    } else {
+        raw_snapshot
+    };
     print!(
         "{}",
         render_snapshot_summary(&snapshot, should_use_color(args.no_color))
@@ -661,5 +733,55 @@ mod tests {
             paths.contains(&r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services".to_string())
         );
         assert!(paths.contains(&r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes".to_string()));
+    }
+
+    #[test]
+    fn parses_html_format_out_aliases_and_export_reg_alias() {
+        let diff_cli = Cli::try_parse_from([
+            "installdiff",
+            "diff",
+            "b.json",
+            "a.json",
+            "--format",
+            "html",
+            "--out",
+            "report.html",
+            "--redact",
+        ])
+        .unwrap();
+        let Commands::Diff(diff_args) = diff_cli.command else {
+            panic!("expected diff subcommand");
+        };
+        assert_eq!(ReportFormat::from(diff_args.format), ReportFormat::Html);
+        assert_eq!(diff_args.report, Some(PathBuf::from("report.html")));
+        assert!(diff_args.redact);
+
+        let reg_cli = Cli::try_parse_from([
+            "installdiff",
+            "export-reg",
+            "--diff",
+            "d.json",
+            "--out",
+            "undo.reg",
+        ])
+        .unwrap();
+        let Commands::ExportUndo(reg_args) = reg_cli.command else {
+            panic!("expected export-undo subcommand");
+        };
+        assert_eq!(reg_args.output, PathBuf::from("undo.reg"));
+
+        assert!(
+            Cli::try_parse_from([
+                "installdiff",
+                "watch",
+                "--no-save",
+                "--out",
+                "dir",
+                "--",
+                "setup.exe",
+            ])
+            .is_err(),
+            "--no-save must conflict with --out/--out-dir"
+        );
     }
 }

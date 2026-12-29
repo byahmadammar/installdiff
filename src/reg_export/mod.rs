@@ -92,12 +92,23 @@ enum ValidatedKeyPath<'a> {
     Subkey(&'a str),
 }
 
+fn has_unsafe_reg_control_or_bidi(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}')
+            || crate::sanitize::is_bidi_control(c)
+    })
+}
+
 /// Strictly validates a registry key path before emitting `[path]` or `[-path]` in `.reg` output.
-/// Rejects any control characters (`\r`, `\n`, `\0`), leading/trailing whitespace, trailing `\`,
-/// empty path components, or non-canonical hive prefixes.
+/// Rejects control/NUL/BiDi characters, `[`/`]` header brackets, leading/trailing whitespace,
+/// trailing `\`, empty path components, or non-canonical hive prefixes.
 fn validate_reg_key_path(path: &str) -> std::result::Result<ValidatedKeyPath<'_>, &'static str> {
-    if path.contains(['\r', '\n', '\0']) {
-        return Err("contains CR, LF, or NUL control character");
+    if has_unsafe_reg_control_or_bidi(path) {
+        return Err("contains control, NUL, line-separator, or BiDi override character");
+    }
+    if path.contains(['[', ']']) {
+        return Err("contains bracket character invalid in .reg section header");
     }
     if path.is_empty() || path != path.trim() || path.ends_with('\\') {
         return Err("empty, has surrounding whitespace, or ends with backslash");
@@ -132,10 +143,36 @@ fn normalize_hive_alias(hive_upper: &str) -> &str {
     }
 }
 
+/// Normalizes a registry path for fail-closed protection checks: strips invisible/BiDi format
+/// chars, converts `/` to `\`, collapses repeated backslashes, trims outer whitespace/slashes,
+/// and uppercases ASCII.
+fn normalize_for_protection_check(path: &str) -> String {
+    let stripped: String = path
+        .chars()
+        .filter(|&c| !crate::sanitize::is_invisible_format_char(c))
+        .map(|c| if c == '/' { '\\' } else { c })
+        .collect();
+    let trimmed = stripped.trim().trim_matches('\\');
+    let mut collapsed = String::with_capacity(trimmed.len());
+    let mut prev_slash = false;
+    for ch in trimmed.chars() {
+        if ch == '\\' {
+            if !prev_slash {
+                collapsed.push('\\');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(ch.to_ascii_uppercase());
+            prev_slash = false;
+        }
+    }
+    collapsed
+}
+
 /// Returns `true` if `path` names a Windows hive root, depth-1 OS root, or core system container
 /// that must NEVER be recursively deleted via `[-key]` in an undo `.reg` file.
 pub fn is_protected_system_key(path: &str) -> bool {
-    let upper = path.trim().trim_end_matches('\\').to_ascii_uppercase();
+    let upper = normalize_for_protection_check(path);
     if upper.is_empty() {
         return true;
     }
@@ -198,11 +235,14 @@ pub fn is_protected_system_key(path: &str) -> bool {
         };
     }
 
-    // Map HKEY_USERS\<SID>\<subpath> onto user-hive protection rules too.
+    // Map HKEY_USERS\<SID>\<subpath> (including `<SID>_Classes`) onto user-hive protection rules.
     if hive == "HKEY_USERS" {
-        if let Some((_, user_rest)) = rest.split_once('\\') {
+        if let Some((sid, user_rest)) = rest.split_once('\\') {
             if !user_rest.contains('\\') {
                 return true;
+            }
+            if sid.ends_with("_CLASSES") {
+                return is_protected_classes_subpath(user_rest);
             }
             return is_protected_user_subpath(user_rest);
         }
@@ -218,6 +258,9 @@ pub fn is_protected_system_key(path: &str) -> bool {
             return matches!(
                 sys_rest,
                 "" | "CONTROL"
+                    | "CONTROL\\LSA"
+                    | "CONTROL\\SAFEBOOT"
+                    | "CONTROL\\SECURITYPROVIDERS"
                     | "CONTROL\\SESSION MANAGER"
                     | "CONTROL\\SESSION MANAGER\\ENVIRONMENT"
                     | "SERVICES"
@@ -229,13 +272,17 @@ pub fn is_protected_system_key(path: &str) -> bool {
     }
 
     if hive == "HKEY_CLASSES_ROOT" {
-        return matches!(
-            rest,
-            "CLSID" | "APPID" | "INTERFACE" | "TYPELIB" | "WOW6432NODE" | "WOW6432NODE\\CLSID"
-        );
+        return is_protected_classes_subpath(rest);
     }
 
     false
+}
+
+fn is_protected_classes_subpath(rest_upper: &str) -> bool {
+    matches!(
+        rest_upper,
+        "CLSID" | "APPID" | "INTERFACE" | "TYPELIB" | "WOW6432NODE" | "WOW6432NODE\\CLSID"
+    )
 }
 
 fn strip_system_controlset_prefix(rest_upper: &str) -> Option<&str> {
@@ -320,6 +367,8 @@ fn is_protected_software_subpath(rest_upper: &str) -> bool {
             | "MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\IMAGE FILE EXECUTION OPTIONS"
             | "MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\SILENTPROCESSEXIT"
             | "MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\WINLOGON"
+            | "MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\SCHEDULE"
+            | "MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\SCHEDULE\\TASKCACHE"
     )
 }
 
@@ -341,10 +390,11 @@ fn is_subtree_unreadable_warning(warning: &CollectionWarning) -> bool {
     warning.scope == Scope::Registry && !warning.message.starts_with("skipped registry value ")
 }
 
-/// Sanitizes arbitrary command text for inclusion in a single `;` `.reg` comment line so
-/// newlines or NULs can never break out into active `.reg` directives or violate CRLF endings.
+/// Sanitizes arbitrary text for inclusion in a single `;` `.reg` comment line so
+/// newlines, NULs, ANSI/OSC escapes, and `BiDi` overrides can never break out into active `.reg`
+/// directives, violate CRLF endings, or spoof human review.
 fn sanitize_reg_comment_line(input: &str) -> String {
-    input.replace("\r\n", " ").replace(['\r', '\n', '\0'], " ")
+    crate::sanitize::sanitize_untrusted(input)
 }
 
 /// Generates a Windows Registry Editor Version 5.00 undo `.reg` script that reverts
@@ -745,12 +795,12 @@ fn write_value_assignment(out: &mut String, name: &str, value: &RegValue) -> boo
 }
 
 /// Formats a registry value name per `.reg` v5.00 rules when representable (`None` if the name
-/// contains `\r`, `\n`, or `\0`, since `.reg` syntax has no escape for control characters in value
-/// names and mutating them would target the wrong registry value).
+/// contains control/NUL/line-separator/BiDi characters, since `.reg` syntax has no escape for
+/// control characters in value names and mutating them would target the wrong registry value).
 pub fn try_format_value_name(name: &str) -> Option<String> {
     if name.is_empty() {
         Some("@".to_string())
-    } else if name.contains(['\r', '\n', '\0']) {
+    } else if has_unsafe_reg_control_or_bidi(name) {
         None
     } else {
         Some(format!("\"{}\"", escape_reg_string(name)))
@@ -786,9 +836,9 @@ pub fn escape_reg_string(input: &str) -> String {
 pub fn format_reg_value(value: &RegValue, prefix_len: usize) -> String {
     match value {
         RegValue::Sz(s) => {
-            // Literal CR/LF/NUL inside `"..."` is invalid or truncates in .reg syntax;
-            // encode losslessly as hex(1): UTF-16LE.
-            if s.contains(['\r', '\n', '\0']) {
+            // Literal control, line-separator, NUL, or BiDi override chars inside `"..."` can
+            // corrupt `.reg` syntax or spoof human review; encode losslessly as hex(1): UTF-16LE.
+            if has_unsafe_reg_control_or_bidi(s) {
                 let bytes = encode_utf16le_nul(s);
                 format_hex_value("hex(1):", &bytes, prefix_len)
             } else {

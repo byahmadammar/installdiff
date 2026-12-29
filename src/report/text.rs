@@ -5,56 +5,86 @@ use crate::diff::{EnvScopeDiff, RegistryValueChange, SnapshotDiff};
 use crate::model::{InstalledProgram, ScheduledTask, Snapshot, WindowsService};
 use crate::report::RenderOptions;
 use crate::report::style::Palette;
+use crate::sanitize::sanitize_untrusted;
 
-/// Renders a clean, readable terminal diff report (ANSI-colored or plain text).
+const RULE_WIDTH: usize = 76;
+
+/// Renders a calm, structured Aegis Native terminal diff report (ANSI-colored or plain text).
 pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String {
     let p = Palette::new(options.color);
     let mut out = String::new();
 
+    // Header
     let _ = writeln!(
         out,
-        "{}",
-        p.header("============================================================")
+        "{}  {}",
+        p.bold("InstallDiff Report"),
+        p.muted(&format!("v{}", env!("CARGO_PKG_VERSION")))
     );
-    let _ = writeln!(out, "{}", p.header("  InstallDiff Report"));
-    let _ = writeln!(
-        out,
-        "{}",
-        p.header("============================================================")
-    );
+    let _ = writeln!(out, "{}", p.rule(RULE_WIDTH));
 
     if let Some(cmd) = &diff.installer_command {
-        let _ = writeln!(out, "  Command  : {cmd}");
+        let _ = writeln!(
+            out,
+            "  {} {}",
+            p.muted("Command  :"),
+            sanitize_untrusted(cmd)
+        );
     }
     if let Some(code) = diff.installer_exit_code {
-        let note = match code {
-            0 => " (success)",
-            3010 => " (success - reboot required)",
-            1641 => " (success - reboot initiated)",
-            _ => " (non-zero exit)",
+        let (note, styled_code) = match code {
+            0 => (" (success)", p.added(&code.to_string())),
+            3010 => (
+                " (success - reboot required)",
+                p.modified(&code.to_string()),
+            ),
+            1641 => (
+                " (success - reboot initiated)",
+                p.modified(&code.to_string()),
+            ),
+            _ => (" (non-zero exit)", p.removed(&code.to_string())),
         };
-        let _ = writeln!(out, "  Exit Code: {code}{note}");
+        if p.color {
+            let _ = writeln!(
+                out,
+                "  {} {}{}",
+                p.muted("Exit Code:"),
+                styled_code,
+                p.muted(note)
+            );
+        } else {
+            let _ = writeln!(out, "  Exit Code: {code}{note}");
+        }
     }
     if let Some(ms) = diff.installer_duration_ms {
         let secs = ms / 1000;
         let hundredths = (ms % 1000) / 10;
-        let _ = writeln!(out, "  Duration : {secs}.{hundredths:02}s");
+        let _ = writeln!(out, "  {} {secs}.{hundredths:02}s", p.muted("Duration :"));
     }
+
+    let host = sanitize_untrusted(&diff.after_metadata.hostname);
+    let os = sanitize_untrusted(&diff.after_metadata.os);
+    let arch = sanitize_untrusted(&diff.after_metadata.arch);
     let _ = writeln!(
         out,
-        "  Host     : {} ({}/{})",
-        diff.after_metadata.hostname, diff.after_metadata.os, diff.after_metadata.arch
+        "  {} {} {}",
+        p.muted("Host     :"),
+        host,
+        p.muted(&format!("({os}/{arch})"))
     );
     let _ = writeln!(
         out,
-        "  Before   : {}",
+        "  {} {}",
+        p.muted("Before   :"),
         diff.before_metadata.captured_at.to_rfc3339()
     );
     let _ = writeln!(
         out,
-        "  After    : {}",
+        "  {} {}",
+        p.muted("After    :"),
         diff.after_metadata.captured_at.to_rfc3339()
     );
+
     if !diff.before_metadata.registry_targets.is_empty()
         && !diff.after_metadata.registry_targets.is_empty()
         && !registry_provenance_matches(
@@ -66,38 +96,21 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
     {
         let _ = writeln!(
             out,
-            "  {}",
-            p.yellow(
-                "Note     : Registry watch targets/excludes differed; diff intersected mutually covered targets"
+            "  {} {}",
+            p.modified("Note     :"),
+            p.modified(
+                "Registry watch targets/excludes differed; diff intersected mutually covered targets"
             )
         );
     }
 
-    // Summary block
-    let s = &diff.summary;
-    let _ = writeln!(out);
-    let _ = writeln!(out, "{}", p.bold("Summary"));
-    let _ = writeln!(out, "  Installed Programs : {}", s.programs);
-    let _ = writeln!(out, "  Windows Services   : {}", s.services);
-    let _ = writeln!(out, "  Scheduled Tasks    : {}", s.scheduled_tasks);
-    let _ = writeln!(out, "  Startup Entries    : {}", s.startup_entries);
-    let _ = writeln!(
-        out,
-        "  Registry           : +{} keys, -{} keys, ~{} value changes",
-        s.registry_keys_added, s.registry_keys_removed, s.registry_values_changed
-    );
-    let _ = writeln!(out, "  Environment / PATH : {}", s.env_changes);
-    let _ = writeln!(out, "  Hosts File         : {}", s.hosts_changes);
-    let _ = writeln!(out, "  Top-Level Folders  : {}", s.folder_changes);
-    let _ = writeln!(
-        out,
-        "  {}",
-        p.bold(&format!("Total Changes      : {}", s.total_changes))
-    );
+    // Summary Table
+    write_summary_table(&mut out, diff, p);
 
+    let s = &diff.summary;
     if !s.has_changes() && !options.show_empty_sections {
         let _ = writeln!(out);
-        let _ = writeln!(out, "{}", p.dim("No system changes detected."));
+        let _ = writeln!(out, "  {}", p.muted("No system changes detected."));
         write_warnings_text(&mut out, diff, p);
         return out;
     }
@@ -111,44 +124,48 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
             p,
         );
         if diff.programs.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         }
         for prog in &diff.programs.added {
-            let _ = writeln!(out, "  {} {}", p.green("[+]"), format_program_line(prog));
+            write_program_entry(&mut out, &p.added("+"), prog, p);
         }
         for prog in &diff.programs.removed {
-            let _ = writeln!(out, "  {} {}", p.red("[-]"), format_program_line(prog));
+            write_program_entry(&mut out, &p.removed("-"), prog, p);
         }
         for item in &diff.programs.modified {
+            let name = sanitize_untrusted(&item.after.display_name);
             let _ = writeln!(
                 out,
-                "  {} {} [{}]",
-                p.yellow("[~]"),
-                item.after.display_name,
-                item.after.scope.as_str()
+                "  {}  {}  {}",
+                p.modified("~"),
+                p.bold(&name),
+                p.muted(item.after.scope.as_str())
             );
             if item.before.display_version != item.after.display_version {
-                let _ = writeln!(
-                    out,
-                    "      version: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "version",
                     item.before.display_version.as_deref().unwrap_or("(none)"),
-                    item.after.display_version.as_deref().unwrap_or("(none)")
+                    item.after.display_version.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
             if item.before.install_location != item.after.install_location {
-                let _ = writeln!(
-                    out,
-                    "      location: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "location",
                     item.before.install_location.as_deref().unwrap_or("(none)"),
-                    item.after.install_location.as_deref().unwrap_or("(none)")
+                    item.after.install_location.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
             if item.before.publisher != item.after.publisher {
-                let _ = writeln!(
-                    out,
-                    "      publisher: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "publisher",
                     item.before.publisher.as_deref().unwrap_or("(none)"),
-                    item.after.publisher.as_deref().unwrap_or("(none)")
+                    item.after.publisher.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
         }
@@ -163,62 +180,69 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
             p,
         );
         if diff.services.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         }
         for svc in &diff.services.added {
-            let _ = writeln!(out, "  {} {}", p.green("[+]"), format_service_line(svc));
+            write_service_entry(&mut out, &p.added("+"), svc, p);
         }
         for svc in &diff.services.removed {
-            let _ = writeln!(out, "  {} {}", p.red("[-]"), format_service_line(svc));
+            write_service_entry(&mut out, &p.removed("-"), svc, p);
         }
         for item in &diff.services.modified {
-            let _ = writeln!(out, "  {} {}", p.yellow("[~]"), item.after.name);
+            let name = sanitize_untrusted(&item.after.name);
+            let _ = writeln!(out, "  {}  {}", p.modified("~"), p.bold(&name));
             if item.before.start_type != item.after.start_type {
-                let _ = writeln!(
-                    out,
-                    "      start: {} -> {}",
-                    item.before.start_type.label(),
-                    item.after.start_type.label()
+                write_delta_kv(
+                    &mut out,
+                    "start",
+                    &item.before.start_type.label(),
+                    &item.after.start_type.label(),
+                    p,
                 );
             }
             if item.before.binary_path != item.after.binary_path {
-                let _ = writeln!(
-                    out,
-                    "      binary: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "binary",
                     item.before.binary_path.as_deref().unwrap_or("(none)"),
-                    item.after.binary_path.as_deref().unwrap_or("(none)")
+                    item.after.binary_path.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
             if item.before.service_dll != item.after.service_dll {
-                let _ = writeln!(
-                    out,
-                    "      ServiceDll: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "ServiceDll",
                     item.before.service_dll.as_deref().unwrap_or("(none)"),
-                    item.after.service_dll.as_deref().unwrap_or("(none)")
+                    item.after.service_dll.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
             if item.before.failure_command != item.after.failure_command {
-                let _ = writeln!(
-                    out,
-                    "      FailureCommand: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "FailureCmd",
                     item.before.failure_command.as_deref().unwrap_or("(none)"),
-                    item.after.failure_command.as_deref().unwrap_or("(none)")
+                    item.after.failure_command.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
             if item.before.account != item.after.account {
-                let _ = writeln!(
-                    out,
-                    "      account: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "account",
                     item.before.account.as_deref().unwrap_or("(none)"),
-                    item.after.account.as_deref().unwrap_or("(none)")
+                    item.after.account.as_deref().unwrap_or("(none)"),
+                    p,
                 );
             }
             if item.before.state != item.after.state {
-                let _ = writeln!(
-                    out,
-                    "      state: {} -> {}",
+                write_delta_kv(
+                    &mut out,
+                    "state",
                     item.before.state.map_or("Unknown", |st| st.label()),
-                    item.after.state.map_or("Unknown", |st| st.label())
+                    item.after.state.map_or("Unknown", |st| st.label()),
+                    p,
                 );
             }
         }
@@ -233,38 +257,39 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
             p,
         );
         if diff.scheduled_tasks.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         }
         for task in &diff.scheduled_tasks.added {
-            let _ = writeln!(out, "  {} {}", p.green("[+]"), format_task_line(task));
+            write_task_entry(&mut out, &p.added("+"), task, p);
         }
         for task in &diff.scheduled_tasks.removed {
-            let _ = writeln!(out, "  {} {}", p.red("[-]"), format_task_line(task));
+            write_task_entry(&mut out, &p.removed("-"), task, p);
         }
         for item in &diff.scheduled_tasks.modified {
-            let _ = writeln!(out, "  {} {}", p.yellow("[~]"), item.after.path);
+            let path = sanitize_untrusted(&item.after.path);
+            let _ = writeln!(out, "  {}  {}", p.modified("~"), p.bold(&path));
             if item.before.enabled != item.after.enabled {
-                let _ = writeln!(
-                    out,
-                    "      enabled: {} -> {}",
-                    item.before.enabled, item.after.enabled
+                write_delta_kv(
+                    &mut out,
+                    "enabled",
+                    if item.before.enabled { "true" } else { "false" },
+                    if item.after.enabled { "true" } else { "false" },
+                    p,
                 );
             }
             if item.before.actions != item.after.actions {
-                let _ = writeln!(
-                    out,
-                    "      actions: {} -> {}",
-                    item.before.actions_summary(),
-                    item.after.actions_summary()
+                write_delta_kv(
+                    &mut out,
+                    "actions",
+                    &item.before.actions_summary(),
+                    &item.after.actions_summary(),
+                    p,
                 );
             }
             if item.before.triggers != item.after.triggers {
-                let _ = writeln!(
-                    out,
-                    "      triggers: [{}] -> [{}]",
-                    item.before.triggers.join(", "),
-                    item.after.triggers.join(", ")
-                );
+                let before_tr = format!("[{}]", item.before.triggers.join(", "));
+                let after_tr = format!("[{}]", item.after.triggers.join(", "));
+                write_delta_kv(&mut out, "triggers", &before_tr, &after_tr, p);
             }
         }
     }
@@ -278,46 +303,56 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
             p,
         );
         if diff.startup_entries.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         }
         for entry in &diff.startup_entries.added {
+            let name = sanitize_untrusted(&entry.name);
+            let cmd = sanitize_untrusted(&entry.command);
+            let loc = sanitize_untrusted(&entry.location);
+            let meta = format!("{} · {}", entry.scope.as_str(), entry.kind.as_str());
             let _ = writeln!(
                 out,
-                "  {} {} [{} / {}] -> {}",
-                p.green("[+]"),
-                entry.name,
-                entry.scope.as_str(),
-                entry.kind.as_str(),
-                entry.command
+                "  {}  {}  {}",
+                p.added("+"),
+                p.bold(&name),
+                p.muted(&meta)
             );
-            let _ = writeln!(out, "      location: {}", p.dim(&entry.location));
+            let _ = writeln!(out, "     {} {cmd}", p.muted("command   "));
+            let _ = writeln!(out, "     {} {}", p.muted("location  "), p.muted(&loc));
         }
         for entry in &diff.startup_entries.removed {
+            let name = sanitize_untrusted(&entry.name);
+            let cmd = sanitize_untrusted(&entry.command);
+            let loc = sanitize_untrusted(&entry.location);
+            let meta = format!("{} · {}", entry.scope.as_str(), entry.kind.as_str());
             let _ = writeln!(
                 out,
-                "  {} {} [{} / {}] -> {}",
-                p.red("[-]"),
-                entry.name,
-                entry.scope.as_str(),
-                entry.kind.as_str(),
-                entry.command
+                "  {}  {}  {}",
+                p.removed("-"),
+                p.bold(&name),
+                p.muted(&meta)
             );
-            let _ = writeln!(out, "      location: {}", p.dim(&entry.location));
+            let _ = writeln!(out, "     {} {cmd}", p.muted("command   "));
+            let _ = writeln!(out, "     {} {}", p.muted("location  "), p.muted(&loc));
         }
         for item in &diff.startup_entries.modified {
+            let name = sanitize_untrusted(&item.after.name);
+            let loc = sanitize_untrusted(&item.after.location);
+            let before_cmd = sanitize_untrusted(&item.before.command);
+            let after_cmd = sanitize_untrusted(&item.after.command);
             let _ = writeln!(
                 out,
-                "  {} {} [{}]",
-                p.yellow("[~]"),
-                item.after.name,
-                item.after.location
+                "  {}  {}  {}",
+                p.modified("~"),
+                p.bold(&name),
+                p.muted(&loc)
             );
-            let _ = writeln!(out, "      before: {}", item.before.command);
-            let _ = writeln!(out, "      after : {}", item.after.command);
+            let _ = writeln!(out, "     {} {before_cmd}", p.muted("before    "));
+            let _ = writeln!(out, "     {} {after_cmd}", p.muted("after     "));
         }
     }
 
-    // 5. Registry
+    // 5. Registry Changes
     if !diff.registry.is_empty() || options.show_empty_sections {
         write_section_header(
             &mut out,
@@ -326,72 +361,95 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
             p,
         );
         if diff.registry.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         }
         for key in &diff.registry.added_keys {
+            let path = sanitize_untrusted(&key.path);
             let _ = writeln!(
                 out,
-                "  {} {} ({} value(s))",
-                p.green("[+ KEY]"),
-                key.path,
-                key.values.len()
+                "  {}  {}  {}",
+                p.added("+ KEY"),
+                p.bold(&path),
+                p.muted(&format!("({} value(s))", key.values.len()))
             );
             for (name, val) in &key.values {
-                let display_name = if name.is_empty() { "(Default)" } else { name };
+                let dn = if name.is_empty() {
+                    "(Default)".to_string()
+                } else {
+                    sanitize_untrusted(name)
+                };
+                let preview = crate::report::sanitized_reg_preview(val);
                 let _ = writeln!(
                     out,
-                    "      {} {} [{}] = {}",
-                    p.green("+"),
-                    display_name,
-                    val.type_name(),
-                    val.display_preview()
+                    "      {} {} {} {}",
+                    p.added("+"),
+                    dn,
+                    p.muted(&format!("[{}]", val.type_name())),
+                    preview
                 );
             }
         }
         for key in &diff.registry.removed_keys {
+            let path = sanitize_untrusted(&key.path);
             let _ = writeln!(
                 out,
-                "  {} {} ({} value(s))",
-                p.red("[- KEY]"),
-                key.path,
-                key.values.len()
+                "  {}  {}  {}",
+                p.removed("- KEY"),
+                p.bold(&path),
+                p.muted(&format!("({} value(s))", key.values.len()))
             );
             for (name, val) in &key.values {
-                let display_name = if name.is_empty() { "(Default)" } else { name };
+                let dn = if name.is_empty() {
+                    "(Default)".to_string()
+                } else {
+                    sanitize_untrusted(name)
+                };
+                let preview = crate::report::sanitized_reg_preview(val);
                 let _ = writeln!(
                     out,
-                    "      {} {} [{}] = {}",
-                    p.red("-"),
-                    display_name,
-                    val.type_name(),
-                    val.display_preview()
+                    "      {} {} {} {}",
+                    p.removed("-"),
+                    dn,
+                    p.muted(&format!("[{}]", val.type_name())),
+                    preview
                 );
             }
         }
         for key_mod in &diff.registry.modified_keys {
-            let _ = writeln!(out, "  {} {}", p.yellow("[~ KEY]"), key_mod.path);
+            let path = sanitize_untrusted(&key_mod.path);
+            let _ = writeln!(out, "  {}  {}", p.modified("~ KEY"), p.bold(&path));
             for change in &key_mod.value_changes {
                 match change {
                     RegistryValueChange::Added { name, value } => {
-                        let dn = if name.is_empty() { "(Default)" } else { name };
+                        let dn = if name.is_empty() {
+                            "(Default)".to_string()
+                        } else {
+                            sanitize_untrusted(name)
+                        };
+                        let preview = crate::report::sanitized_reg_preview(value);
                         let _ = writeln!(
                             out,
-                            "      {} {} [{}] = {}",
-                            p.green("+"),
+                            "      {} {} {} {}",
+                            p.added("+"),
                             dn,
-                            value.type_name(),
-                            value.display_preview()
+                            p.muted(&format!("[{}]", value.type_name())),
+                            preview
                         );
                     }
                     RegistryValueChange::Removed { name, value } => {
-                        let dn = if name.is_empty() { "(Default)" } else { name };
+                        let dn = if name.is_empty() {
+                            "(Default)".to_string()
+                        } else {
+                            sanitize_untrusted(name)
+                        };
+                        let preview = crate::report::sanitized_reg_preview(value);
                         let _ = writeln!(
                             out,
-                            "      {} {} [{}] = {}",
-                            p.red("-"),
+                            "      {} {} {} {}",
+                            p.removed("-"),
                             dn,
-                            value.type_name(),
-                            value.display_preview()
+                            p.muted(&format!("[{}]", value.type_name())),
+                            preview
                         );
                     }
                     RegistryValueChange::Modified {
@@ -399,19 +457,27 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
                         before,
                         after,
                     } => {
-                        let dn = if name.is_empty() { "(Default)" } else { name };
-                        let _ = writeln!(out, "      {} {}", p.yellow("~"), dn);
+                        let dn = if name.is_empty() {
+                            "(Default)".to_string()
+                        } else {
+                            sanitize_untrusted(name)
+                        };
+                        let before_prev = crate::report::sanitized_reg_preview(before);
+                        let after_prev = crate::report::sanitized_reg_preview(after);
+                        let _ = writeln!(out, "      {} {}", p.modified("~"), dn);
                         let _ = writeln!(
                             out,
-                            "          before [{}]: {}",
-                            before.type_name(),
-                            before.display_preview()
+                            "          {} {} {}",
+                            p.muted("before"),
+                            p.muted(&format!("[{}]", before.type_name())),
+                            before_prev
                         );
                         let _ = writeln!(
                             out,
-                            "          after  [{}]: {}",
-                            after.type_name(),
-                            after.display_preview()
+                            "          {} {} {}",
+                            p.muted("after "),
+                            p.muted(&format!("[{}]", after.type_name())),
+                            after_prev
                         );
                     }
                 }
@@ -423,7 +489,7 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
     if !diff.env.is_empty() || options.show_empty_sections {
         write_section_header(&mut out, "Environment & PATH", diff.env.total_changes(), p);
         if diff.env.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         } else {
             write_env_scope_text(&mut out, &diff.env.machine, p);
             write_env_scope_text(&mut out, &diff.env.user, p);
@@ -439,33 +505,44 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
         write_section_header(&mut out, "Hosts File", count, p);
         match &diff.hosts {
             None => {
-                let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+                let _ = writeln!(out, "  {}", p.muted("(no changes)"));
             }
             Some(hosts) => {
-                let _ = writeln!(out, "  Path: {}", hosts.path);
+                let path = sanitize_untrusted(&hosts.path);
+                let _ = writeln!(out, "  {} {path}", p.muted("path"));
                 if hosts.existed_before != hosts.exists_after {
                     let _ = writeln!(
                         out,
-                        "  {} file existence changed ({} -> {})",
-                        p.yellow("[~]"),
+                        "  {}  file existence changed ({} -> {})",
+                        p.modified("~"),
                         hosts.existed_before,
                         hosts.exists_after
                     );
                 }
                 for m in &hosts.added_mappings {
-                    let _ = writeln!(out, "  {} {} -> {}", p.green("[+]"), m.hostname, m.ip);
+                    let host = sanitize_untrusted(&m.hostname);
+                    let ip = sanitize_untrusted(&m.ip);
+                    let _ = writeln!(out, "  {}  {host:<28} {} {ip}", p.added("+"), p.muted("->"));
                 }
                 for m in &hosts.removed_mappings {
-                    let _ = writeln!(out, "  {} {} -> {}", p.red("[-]"), m.hostname, m.ip);
-                }
-                for m in &hosts.modified_mappings {
+                    let host = sanitize_untrusted(&m.hostname);
+                    let ip = sanitize_untrusted(&m.ip);
                     let _ = writeln!(
                         out,
-                        "  {} {} : {} -> {}",
-                        p.yellow("[~]"),
-                        m.hostname,
-                        m.before_ip,
-                        m.after_ip
+                        "  {}  {host:<28} {} {ip}",
+                        p.removed("-"),
+                        p.muted("->")
+                    );
+                }
+                for m in &hosts.modified_mappings {
+                    let host = sanitize_untrusted(&m.hostname);
+                    let before_ip = sanitize_untrusted(&m.before_ip);
+                    let after_ip = sanitize_untrusted(&m.after_ip);
+                    let _ = writeln!(
+                        out,
+                        "  {}  {host:<28} {before_ip} {} {after_ip}",
+                        p.modified("~"),
+                        p.muted("->")
                     );
                 }
                 if hosts.added_mappings.is_empty()
@@ -475,8 +552,8 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
                 {
                     let _ = writeln!(
                         out,
-                        "  {} raw content/comments changed (+{} lines, -{} lines)",
-                        p.yellow("[~]"),
+                        "  {}  raw content/comments changed (+{} lines, -{} lines)",
+                        p.modified("~"),
                         hosts.added_raw_lines.len(),
                         hosts.removed_raw_lines.len()
                     );
@@ -494,47 +571,60 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
             .sum();
         write_section_header(&mut out, "Top-Level Folders", count, p);
         if diff.folders.is_empty() {
-            let _ = writeln!(out, "  {}", p.dim("(no changes)"));
+            let _ = writeln!(out, "  {}", p.muted("(no changes)"));
         }
         for folder in &diff.folders {
-            let _ = writeln!(
-                out,
-                "  {} ({})",
-                p.bold(&folder.label),
-                p.dim(&folder.root_path)
-            );
+            let label = sanitize_untrusted(&folder.label);
+            let root = sanitize_untrusted(&folder.root_path);
+            let _ = writeln!(out, "  {}  {}", p.bold(&label), p.muted(&root));
             for entry in &folder.added {
+                let name = sanitize_untrusted(&entry.name);
                 let _ = writeln!(
                     out,
-                    "      {} {} [{}]",
-                    p.green("[+]"),
-                    entry.name,
-                    entry.kind.as_str()
+                    "      {}  {}  {}",
+                    p.added("+"),
+                    name,
+                    p.muted(entry.kind.as_str())
                 );
             }
             for entry in &folder.removed {
+                let name = sanitize_untrusted(&entry.name);
                 let _ = writeln!(
                     out,
-                    "      {} {} [{}]",
-                    p.red("[-]"),
-                    entry.name,
-                    entry.kind.as_str()
+                    "      {}  {}  {}",
+                    p.removed("-"),
+                    name,
+                    p.muted(entry.kind.as_str())
                 );
             }
             for item in &folder.modified {
-                let _ = writeln!(
-                    out,
-                    "      {} {} [{} -> {}]",
-                    p.yellow("[~]"),
-                    item.after.name,
+                let name = sanitize_untrusted(&item.after.name);
+                let kind_delta = format!(
+                    "{} -> {}",
                     item.before.kind.as_str(),
                     item.after.kind.as_str()
                 );
+                let _ = writeln!(
+                    out,
+                    "      {}  {}  {}",
+                    p.modified("~"),
+                    name,
+                    p.muted(&kind_delta)
+                );
                 if item.before.size_bytes != item.after.size_bytes {
+                    let before_sz = item
+                        .before
+                        .size_bytes
+                        .map_or_else(|| "(none)".to_string(), |v| format!("{v} B"));
+                    let after_sz = item
+                        .after
+                        .size_bytes
+                        .map_or_else(|| "(none)".to_string(), |v| format!("{v} B"));
                     let _ = writeln!(
                         out,
-                        "          size: {:?} -> {:?} bytes",
-                        item.before.size_bytes, item.after.size_bytes
+                        "         {} {before_sz} {} {after_sz}",
+                        p.muted("size"),
+                        p.muted("->")
                     );
                 }
             }
@@ -549,19 +639,36 @@ pub fn render_text_report(diff: &SnapshotDiff, options: RenderOptions) -> String
 pub fn render_snapshot_summary(snapshot: &Snapshot, color: bool) -> String {
     let p = Palette::new(color);
     let mut out = String::new();
-    let _ = writeln!(out, "{}", p.header("InstallDiff Snapshot Summary"));
     let _ = writeln!(
         out,
-        "  Captured At : {}",
+        "{}  {}",
+        p.bold("InstallDiff Snapshot Summary"),
+        p.muted(&format!("v{}", env!("CARGO_PKG_VERSION")))
+    );
+    let _ = writeln!(out, "{}", p.rule(RULE_WIDTH));
+    let _ = writeln!(
+        out,
+        "  {} {}",
+        p.muted("Captured At :"),
         snapshot.metadata.captured_at.to_rfc3339()
     );
+    let host = sanitize_untrusted(&snapshot.metadata.hostname);
+    let os = sanitize_untrusted(&snapshot.metadata.os);
+    let arch = sanitize_untrusted(&snapshot.metadata.arch);
     let _ = writeln!(
         out,
-        "  Host        : {} ({}/{})",
-        snapshot.metadata.hostname, snapshot.metadata.os, snapshot.metadata.arch
+        "  {} {} {}",
+        p.muted("Host        :"),
+        host,
+        p.muted(&format!("({os}/{arch})"))
     );
     if let Some(label) = &snapshot.metadata.label {
-        let _ = writeln!(out, "  Label       : {label}");
+        let _ = writeln!(
+            out,
+            "  {} {}",
+            p.muted("Label       :"),
+            sanitize_untrusted(label)
+        );
     }
     let scopes: Vec<&str> = snapshot
         .metadata
@@ -569,52 +676,358 @@ pub fn render_snapshot_summary(snapshot: &Snapshot, color: bool) -> String {
         .iter()
         .map(|s| s.as_str())
         .collect();
-    let _ = writeln!(out, "  Scopes      : {}", scopes.join(", "));
+    let _ = writeln!(out, "  {} {}", p.muted("Scopes      :"), scopes.join(", "));
     let _ = writeln!(out);
-    let _ = writeln!(out, "  Installed Programs : {}", snapshot.programs.len());
-    let _ = writeln!(out, "  Windows Services   : {}", snapshot.services.len());
+    let _ = writeln!(out, "  {}", p.muted("DOMAIN INVENTORY"));
+    let _ = writeln!(out, "  {}", p.rule(62));
     let _ = writeln!(
         out,
-        "  Scheduled Tasks    : {}",
+        "  {} {}",
+        p.muted("Installed Programs :"),
+        snapshot.programs.len()
+    );
+    let _ = writeln!(
+        out,
+        "  {} {}",
+        p.muted("Windows Services   :"),
+        snapshot.services.len()
+    );
+    let _ = writeln!(
+        out,
+        "  {} {}",
+        p.muted("Scheduled Tasks    :"),
         snapshot.scheduled_tasks.len()
     );
     let _ = writeln!(
         out,
-        "  Startup Entries    : {}",
+        "  {} {}",
+        p.muted("Startup Entries    :"),
         snapshot.startup_entries.len()
     );
     let _ = writeln!(
         out,
-        "  Registry Keys      : {} ({} values)",
+        "  {} {} {}",
+        p.muted("Registry Keys      :"),
         snapshot.registry.keys.len(),
-        snapshot.registry.total_values()
+        p.muted(&format!("({} values)", snapshot.registry.total_values()))
     );
     let _ = writeln!(
         out,
-        "  Environment Vars   : {} machine, {} user",
+        "  {} {} machine, {} user",
+        p.muted("Environment Vars   :"),
         snapshot.env.machine.len(),
         snapshot.env.user.len()
     );
     let hosts_info = match &snapshot.hosts {
-        Some(h) if h.exists => format!("{} active entries ({})", h.entries.len(), h.path),
-        Some(h) => format!("missing ({})", h.path),
+        Some(h) if h.exists => format!(
+            "{} active entries ({})",
+            h.entries.len(),
+            sanitize_untrusted(&h.path)
+        ),
+        Some(h) => format!("missing ({})", sanitize_untrusted(&h.path)),
         None => "not captured".to_string(),
     };
-    let _ = writeln!(out, "  Hosts File         : {hosts_info}");
+    let _ = writeln!(out, "  {} {hosts_info}", p.muted("Hosts File         :"));
     let total_folder_entries: usize = snapshot.folders.iter().map(|f| f.entries.len()).sum();
     let _ = writeln!(
         out,
-        "  Watched Folders    : {} roots ({} top-level entries)",
+        "  {} {} roots {}",
+        p.muted("Watched Folders    :"),
         snapshot.folders.len(),
-        total_folder_entries
+        p.muted(&format!("({total_folder_entries} top-level entries)"))
     );
-    let _ = writeln!(out, "  Warnings           : {}", snapshot.warnings.len());
+    let warn_str = snapshot.warnings.len().to_string();
+    let styled_warn = if snapshot.warnings.is_empty() {
+        p.muted(&warn_str)
+    } else {
+        p.modified(&warn_str)
+    };
+    let _ = writeln!(out, "  {} {styled_warn}", p.muted("Warnings           :"));
     out
+}
+
+fn write_summary_table(out: &mut String, diff: &SnapshotDiff, p: Palette) {
+    let s = &diff.summary;
+
+    let env_added = diff.env.machine.added.len()
+        + diff.env.user.added.len()
+        + diff.env.machine.path.added.len()
+        + diff.env.user.path.added.len();
+    let env_removed = diff.env.machine.removed.len()
+        + diff.env.user.removed.len()
+        + diff.env.machine.path.removed.len()
+        + diff.env.user.path.removed.len();
+    let env_modified = diff.env.machine.modified.len()
+        + diff.env.user.modified.len()
+        + usize::from(
+            diff.env.machine.path.added.is_empty()
+                && diff.env.machine.path.removed.is_empty()
+                && diff.env.machine.path.reordered_or_reformatted,
+        )
+        + usize::from(
+            diff.env.user.path.added.is_empty()
+                && diff.env.user.path.removed.is_empty()
+                && diff.env.user.path.reordered_or_reformatted,
+        );
+
+    let (hosts_added, hosts_modified, hosts_removed) = match &diff.hosts {
+        Some(h) => {
+            let semantic =
+                h.added_mappings.len() + h.modified_mappings.len() + h.removed_mappings.len();
+            if semantic > 0 {
+                (
+                    h.added_mappings.len(),
+                    h.modified_mappings.len(),
+                    h.removed_mappings.len(),
+                )
+            } else {
+                (0, h.total_changes(), 0)
+            }
+        }
+        None => (0, 0, 0),
+    };
+
+    let folders_added: usize = diff.folders.iter().map(|f| f.added.len()).sum();
+    let folders_modified: usize = diff.folders.iter().map(|f| f.modified.len()).sum();
+    let folders_removed: usize = diff.folders.iter().map(|f| f.removed.len()).sum();
+
+    let reg_total = s.registry_keys_added + s.registry_keys_removed + s.registry_values_changed;
+
+    let rows: [(&str, usize, usize, usize, usize); 8] = [
+        (
+            "Installed Programs",
+            diff.programs.added.len(),
+            diff.programs.modified.len(),
+            diff.programs.removed.len(),
+            s.programs,
+        ),
+        (
+            "Windows Services",
+            diff.services.added.len(),
+            diff.services.modified.len(),
+            diff.services.removed.len(),
+            s.services,
+        ),
+        (
+            "Scheduled Tasks",
+            diff.scheduled_tasks.added.len(),
+            diff.scheduled_tasks.modified.len(),
+            diff.scheduled_tasks.removed.len(),
+            s.scheduled_tasks,
+        ),
+        (
+            "Startup Entries",
+            diff.startup_entries.added.len(),
+            diff.startup_entries.modified.len(),
+            diff.startup_entries.removed.len(),
+            s.startup_entries,
+        ),
+        (
+            "Registry (keys/vals)",
+            s.registry_keys_added,
+            s.registry_values_changed,
+            s.registry_keys_removed,
+            reg_total,
+        ),
+        (
+            "Environment & PATH",
+            env_added,
+            env_modified,
+            env_removed,
+            s.env_changes,
+        ),
+        (
+            "Hosts File",
+            hosts_added,
+            hosts_modified,
+            hosts_removed,
+            s.hosts_changes,
+        ),
+        (
+            "Top-Level Folders",
+            folders_added,
+            folders_modified,
+            folders_removed,
+            s.folder_changes,
+        ),
+    ];
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", p.section("SUMMARY"));
+    let _ = writeln!(out, "{}", p.rule(RULE_WIDTH));
+    let _ = writeln!(
+        out,
+        "  {}",
+        p.muted(&format!(
+            "{:<24} {:>8} {:>10} {:>9} {:>9}",
+            "Domain", "Added", "Modified", "Removed", "Total"
+        ))
+    );
+    let _ = writeln!(out, "  {}", p.rule(64));
+
+    for (label, added, modified, removed, total) in rows {
+        let label_col = if total == 0 {
+            p.muted(&format!("{label:<24}"))
+        } else {
+            format!("{label:<24}")
+        };
+        let add_col = format_metric_cell(added, 8, MetricKind::Added, p);
+        let mod_col = format_metric_cell(modified, 10, MetricKind::Modified, p);
+        let rem_col = format_metric_cell(removed, 9, MetricKind::Removed, p);
+        let tot_col = format_metric_cell(total, 9, MetricKind::Total, p);
+        let _ = writeln!(out, "  {label_col} {add_col} {mod_col} {rem_col} {tot_col}");
+    }
+
+    let _ = writeln!(out, "  {}", p.rule(64));
+    let total_added: usize = rows.iter().map(|r| r.1).sum();
+    let total_modified: usize = rows.iter().map(|r| r.2).sum();
+    let total_removed: usize = rows.iter().map(|r| r.3).sum();
+    let _ = writeln!(
+        out,
+        "  {} {} {} {} {}",
+        p.bold(&format!("{:<24}", "Total Changes")),
+        format_metric_cell(total_added, 8, MetricKind::Added, p),
+        format_metric_cell(total_modified, 10, MetricKind::Modified, p),
+        format_metric_cell(total_removed, 9, MetricKind::Removed, p),
+        p.bold(&format!("{:>9}", s.total_changes))
+    );
+}
+
+#[derive(Clone, Copy)]
+enum MetricKind {
+    Added,
+    Modified,
+    Removed,
+    Total,
+}
+
+fn format_metric_cell(val: usize, width: usize, kind: MetricKind, p: Palette) -> String {
+    let raw = format!("{val:>width$}");
+    if val == 0 {
+        return p.muted(&raw);
+    }
+    match kind {
+        MetricKind::Added => p.added(&raw),
+        MetricKind::Modified => p.modified(&raw),
+        MetricKind::Removed => p.removed(&raw),
+        MetricKind::Total => p.bold(&raw),
+    }
 }
 
 fn write_section_header(out: &mut String, title: &str, count: usize, p: Palette) {
     let _ = writeln!(out);
-    let _ = writeln!(out, "{}", p.cyan(&format!("--- {title} ({count}) ---")));
+    let upper = title.to_ascii_uppercase();
+    let _ = writeln!(
+        out,
+        "{}  {}",
+        p.section(&upper),
+        p.muted(&format!("({count})"))
+    );
+    let _ = writeln!(out, "{}", p.rule(RULE_WIDTH));
+}
+
+fn write_delta_kv(out: &mut String, key: &str, before: &str, after: &str, p: Palette) {
+    let b = sanitize_untrusted(before);
+    let a = sanitize_untrusted(after);
+    let _ = writeln!(
+        out,
+        "     {} {b} {} {a}",
+        p.muted(&format!("{key:<10}")),
+        p.muted("->")
+    );
+}
+
+fn write_program_entry(out: &mut String, styled_sigil: &str, prog: &InstalledProgram, p: Palette) {
+    let label = sanitize_untrusted(&prog.display_label());
+    let mut meta_parts = Vec::new();
+    if let Some(pub_name) = prog.publisher.as_deref() {
+        let clean = sanitize_untrusted(pub_name);
+        if !clean.is_empty() {
+            meta_parts.push(clean);
+        }
+    }
+    meta_parts.push(prog.scope.as_str().to_string());
+    let meta = meta_parts.join(" · ");
+
+    let _ = writeln!(
+        out,
+        "  {styled_sigil}  {}  {}",
+        p.bold(&label),
+        p.muted(&meta)
+    );
+    if let Some(loc) = prog.install_location.as_deref() {
+        let clean_loc = sanitize_untrusted(loc);
+        if !clean_loc.is_empty() {
+            let _ = writeln!(out, "     {} {clean_loc}", p.muted("path      "));
+        }
+    }
+}
+
+fn write_service_entry(out: &mut String, styled_sigil: &str, svc: &WindowsService, p: Palette) {
+    let name = sanitize_untrusted(&svc.name);
+    let display = svc
+        .display_name
+        .as_deref()
+        .map(sanitize_untrusted)
+        .filter(|s| !s.is_empty())
+        .map(|d| format!(" ({d})"))
+        .unwrap_or_default();
+    let meta = format!("{} · {}", svc.start_type.label(), svc.kind.label());
+
+    let _ = writeln!(
+        out,
+        "  {styled_sigil}  {}{}  {}",
+        p.bold(&name),
+        p.muted(&display),
+        p.muted(&meta)
+    );
+    if let Some(bin) = svc.binary_path.as_deref() {
+        let _ = writeln!(
+            out,
+            "     {} {}",
+            p.muted("binary    "),
+            sanitize_untrusted(bin)
+        );
+    }
+    if let Some(dll) = svc.service_dll.as_deref() {
+        let _ = writeln!(
+            out,
+            "     {} {}",
+            p.muted("ServiceDll"),
+            sanitize_untrusted(dll)
+        );
+    }
+    if let Some(fail) = svc.failure_command.as_deref() {
+        let _ = writeln!(
+            out,
+            "     {} {}",
+            p.muted("FailureCmd"),
+            sanitize_untrusted(fail)
+        );
+    }
+}
+
+fn write_task_entry(out: &mut String, styled_sigil: &str, task: &ScheduledTask, p: Palette) {
+    let path = sanitize_untrusted(&task.path);
+    let status = if task.enabled { "enabled" } else { "disabled" };
+    let triggers = if task.triggers.is_empty() {
+        String::new()
+    } else {
+        let safe_triggers: Vec<String> = task
+            .triggers
+            .iter()
+            .map(|t| sanitize_untrusted(t))
+            .collect();
+        format!(" · {}", safe_triggers.join(", "))
+    };
+    let _ = writeln!(
+        out,
+        "  {styled_sigil}  {}  {}",
+        p.bold(&path),
+        p.muted(&format!("{status}{triggers}"))
+    );
+    let actions = sanitize_untrusted(&task.actions_summary());
+    let _ = writeln!(out, "     {} {actions}", p.muted("action    "));
 }
 
 fn write_env_scope_text(out: &mut String, scope_diff: &EnvScopeDiff, p: Palette) {
@@ -622,33 +1035,55 @@ fn write_env_scope_text(out: &mut String, scope_diff: &EnvScopeDiff, p: Palette)
         return;
     }
     let label = scope_diff.scope.as_str();
-    let _ = writeln!(out, "  {} Environment:", p.bold(label));
+    let _ = writeln!(out, "  {}", p.bold(&format!("{label} Environment")));
     if !scope_diff.path.is_empty() {
-        let _ = writeln!(out, "    PATH:");
+        let _ = writeln!(out, "    {}", p.muted("PATH"));
         for entry in &scope_diff.path.added {
-            let _ = writeln!(out, "      {} {entry}", p.green("[+]"));
+            let _ = writeln!(out, "      {}  {}", p.added("+"), sanitize_untrusted(entry));
         }
         for entry in &scope_diff.path.removed {
-            let _ = writeln!(out, "      {} {entry}", p.red("[-]"));
+            let _ = writeln!(
+                out,
+                "      {}  {}",
+                p.removed("-"),
+                sanitize_untrusted(entry)
+            );
         }
         if scope_diff.path.reordered_or_reformatted {
             let _ = writeln!(
                 out,
-                "      {} PATH entries reordered or reformatted",
-                p.yellow("[~]")
+                "      {}  PATH entries reordered or reformatted",
+                p.modified("~")
             );
         }
     }
     for var in &scope_diff.added {
-        let _ = writeln!(out, "    {} {} = {}", p.green("[+]"), var.name, var.value);
+        let _ = writeln!(
+            out,
+            "    {}  {} {} {}",
+            p.added("+"),
+            sanitize_untrusted(&var.name),
+            p.muted("="),
+            sanitize_untrusted(&var.value)
+        );
     }
     for var in &scope_diff.removed {
-        let _ = writeln!(out, "    {} {} = {}", p.red("[-]"), var.name, var.value);
+        let _ = writeln!(
+            out,
+            "    {}  {} {} {}",
+            p.removed("-"),
+            sanitize_untrusted(&var.name),
+            p.muted("="),
+            sanitize_untrusted(&var.value)
+        );
     }
     for item in &scope_diff.modified {
-        let _ = writeln!(out, "    {} {}", p.yellow("[~]"), item.after.name);
-        let _ = writeln!(out, "        before: {}", item.before.value);
-        let _ = writeln!(out, "        after : {}", item.after.value);
+        let name = sanitize_untrusted(&item.after.name);
+        let before_v = sanitize_untrusted(&item.before.value);
+        let after_v = sanitize_untrusted(&item.after.value);
+        let _ = writeln!(out, "    {}  {}", p.modified("~"), name);
+        let _ = writeln!(out, "       {} {before_v}", p.muted("before"));
+        let _ = writeln!(out, "       {} {after_v}", p.muted("after "));
     }
 }
 
@@ -660,87 +1095,24 @@ fn write_warnings_text(out: &mut String, diff: &SnapshotDiff, p: Palette) {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "{}",
-        p.yellow(&format!("Warnings ({total} non-fatal collector notice(s))"))
+        "{}  {}",
+        p.modified("COLLECTOR WARNINGS"),
+        p.muted(&format!("({total} non-fatal notice(s))"))
     );
+    let _ = writeln!(out, "{}", p.rule(RULE_WIDTH));
     for w in diff
         .before_warnings
         .iter()
         .chain(diff.after_warnings.iter())
     {
+        let target = sanitize_untrusted(&w.target);
+        let message = sanitize_untrusted(&w.message);
         let _ = writeln!(
             out,
-            "  [!] [{}] {}: {}",
-            w.scope.as_str(),
-            w.target,
-            w.message
+            "  {}  {} {}: {message}",
+            p.modified("!"),
+            p.muted(&format!("[{}]", w.scope.as_str())),
+            target
         );
     }
-}
-
-fn format_program_line(prog: &InstalledProgram) -> String {
-    let publisher = prog
-        .publisher
-        .as_deref()
-        .map(|s| format!(" — {s}"))
-        .unwrap_or_default();
-    let loc = prog
-        .install_location
-        .as_deref()
-        .map(|s| format!(" @ {s}"))
-        .unwrap_or_default();
-    format!(
-        "{}{} [{}]{}",
-        prog.display_label(),
-        publisher,
-        prog.scope.as_str(),
-        loc
-    )
-}
-
-fn format_service_line(svc: &WindowsService) -> String {
-    let display = svc
-        .display_name
-        .as_deref()
-        .map(|d| format!(" ({d})"))
-        .unwrap_or_default();
-    let bin = svc
-        .binary_path
-        .as_deref()
-        .map(|b| format!(" -> {b}"))
-        .unwrap_or_default();
-    let dll = svc
-        .service_dll
-        .as_deref()
-        .map(|d| format!(" [ServiceDll: {d}]"))
-        .unwrap_or_default();
-    let fail = svc
-        .failure_command
-        .as_deref()
-        .map(|c| format!(" [FailureCommand: {c}]"))
-        .unwrap_or_default();
-    format!(
-        "{}{} [{}, {}]{}{}{}",
-        svc.name,
-        display,
-        svc.start_type.label(),
-        svc.kind.label(),
-        bin,
-        dll,
-        fail
-    )
-}
-
-fn format_task_line(task: &ScheduledTask) -> String {
-    let status = if task.enabled { "enabled" } else { "disabled" };
-    let triggers = if task.triggers.is_empty() {
-        String::new()
-    } else {
-        format!(" triggers=[{}]", task.triggers.join(", "))
-    };
-    format!(
-        "{} ({status}){triggers} -> {}",
-        task.path,
-        task.actions_summary()
-    )
 }
